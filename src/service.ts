@@ -13,6 +13,7 @@ import type { Config } from './config.js';
 import { resolveBase, forkBase } from './git.js';
 import { workerAlive } from './process-identity.js';
 import { runtimePermissionsSchema, validatePermissions } from './permission-options.js';
+import { additionalFoldersSchema, normalizeAdditionalFolders, assertAdditionalFolders } from './folder-access.js';
 import { validateWorkerScope } from './worker-scope.js';
 
 // The parsed input is the idempotency fingerprint: keep existing keys in order, append new optional keys
@@ -26,6 +27,7 @@ export const startSchema = z.object({
   acknowledgeUncertain: z.boolean().optional(), runtime: z.enum(RUNTIMES).optional(),
   permissions: runtimePermissionsSchema.nullable().optional(),
   scope: z.enum(['workspace', 'host']).optional(),
+  additionalFolders: additionalFoldersSchema.optional(),
 }).strict();
 export const steerSchema = startSchema.pick({ requestKey: true, prompt: true }).extend({ runId: z.string().uuid() }).strict();
 export const forkSchema = startSchema.pick({
@@ -88,8 +90,11 @@ export class Bridge {
     if (saved && input.scope !== undefined && input.scope !== (saved.scope ?? 'workspace')) {
       throw new BridgeError('immutable_conversation', 'Scope is fixed when a conversation starts. Start a new conversation to change scope.');
     }
+    if (saved && input.additionalFolders !== undefined) throw new BridgeError('immutable_conversation', 'Approved folders are fixed when a conversation starts. Omit additionalFolders on follow-ups.');
+    const additionalFolders = saved?.additionalFolders ?? input.additionalFolders ?? [];
+    if (additionalFolders.length && ((saved?.mode ?? input.mode ?? 'review') !== 'review' || scope === 'host')) throw new BridgeError('invalid_folders', 'Additional folders apply to workspace-scoped review conversations.');
     const permissions = input.permissions === undefined ? saved?.permissions ?? null : input.permissions;
-    validatePermissions(permissions, runtime, saved?.mode ?? input.mode ?? 'review');
+    validatePermissions(permissions, runtime, saved?.mode ?? input.mode ?? 'review', additionalFolders);
     validateWorkerScope(scope, runtime, saved?.mode ?? input.mode ?? 'review', permissions);
     if (!executableFor(this.settings, runtime)) {
       throw new BridgeError('cli_missing', runtime === 'codex'
@@ -106,6 +111,7 @@ export class Bridge {
     let conversation: Conversation;
     if (saved) {
       conversation = saved;
+      assertAdditionalFolders(conversation);
       if (input.cwd !== undefined || input.mode !== undefined || input.baseRef !== undefined) {
         throw new BridgeError('immutable_conversation', 'A follow-up uses its saved workspace and mode. Omit cwd, mode and baseRef.');
       }
@@ -120,7 +126,7 @@ export class Bridge {
       const base = mode === 'write' ? resolveBase(source, input.baseRef!) : null;
       const defaults = runtime === 'codex' ? { model: NATIVE_DEFAULT, effort: NATIVE_DEFAULT } : { model: 'claude-opus-5-5', effort: 'high' };
       conversation = {
-        id, runtime, permissions, scope, nativeId: null, cwd: mode === 'write' ? join(realpathSync.native(this.settings.stateDir), 'worktrees', id) : source,
+        id, runtime, permissions, scope, additionalFolders: normalizeAdditionalFolders(additionalFolders, source), nativeId: null, cwd: mode === 'write' ? join(realpathSync.native(this.settings.stateDir), 'worktrees', id) : source,
         sourceCwd: base?.repo ?? source, mode, model: input.model ?? defaults.model, effort: input.effort ?? defaults.effort,
         baseCommit: base?.commit ?? null, branch: mode === 'write' ? `agent-bridge/${id}` : null,
         sessionInitialized: false, createdAt: Date.now(),
@@ -148,7 +154,8 @@ export class Bridge {
     }
     const { conversation: source, run: checkpoint } = this.store.forkSource(input.sourceConversationId);
     const permissions = input.permissions === undefined ? source.permissions ?? null : input.permissions;
-    validatePermissions(permissions, source.runtime, source.mode);
+    assertAdditionalFolders(source);
+    validatePermissions(permissions, source.runtime, source.mode, source.additionalFolders);
     validateWorkerScope(source.scope ?? 'workspace', source.runtime, source.mode, permissions);
     if (!executableFor(this.settings, source.runtime)) throw new BridgeError('cli_missing', `Install and sign in to the native ${source.runtime} CLI before forking.`);
     if (source.runtime === 'claude' && input.effort !== undefined && !isClaudeEffort(input.effort)) throw new BridgeError('invalid_effort', `Claude effort must be one of ${CLAUDE_EFFORTS.join(', ')}.`);

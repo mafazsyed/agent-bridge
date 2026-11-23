@@ -3,6 +3,7 @@ import type { WorkspaceCheckpoint, HandoffNote } from './checkpoint.js';
 import type { RuntimePermissions } from './permission-options.js';
 import type { RunUsage } from './usage.js';
 export type Mode = 'review' | 'write';
+export interface AdditionalFolder { path: string; access: 'read-only' | 'read-write' }
 export type WorkerScope = 'workspace' | 'host';
 export type Runtime = 'claude' | 'codex';
 export const RUNTIMES = ['claude', 'codex'] as const satisfies readonly Runtime[];
@@ -18,6 +19,7 @@ export const QUESTION_TOOLS: readonly string[] = ['AskUserQuestion', 'codex.user
 export type RunStatus = 'queued' | 'running' | 'needs_input' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
 export const TERMINAL: readonly RunStatus[] = ['succeeded', 'failed', 'cancelled', 'unknown'];
 export interface Conversation {
+  additionalFolders?: AdditionalFolder[];
   // Immutable authorization scope; older conversations default to workspace.
   scope?: WorkerScope;
   // Immutable source checkpoint. Native history is copied, not the Bridge approval ledger.
@@ -89,6 +91,7 @@ export interface Permission {
   answers: Record<string, string> | null;
 }
 export interface StartInput {
+  additionalFolders?: AdditionalFolder[];
   scope?: WorkerScope;
   permissions?: RuntimePermissions | null;
   requestKey: string;

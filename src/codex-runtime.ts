@@ -4,7 +4,7 @@ import { stopReason, saveDiagnostics } from './run-diagnostics.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { resolve, relative, isAbsolute } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { BridgeError, type Conversation, type Run } from './types.js';
+import { BridgeError, type AdditionalFolder, type Conversation, type Run } from './types.js';
 import type { Config } from './config.js';
 import type { Store } from './store.js';
 import { CodexClient, CodexRpcError, CODEX_CONFIG } from './codex-client.js';
@@ -14,6 +14,7 @@ import { codexPermissionOptions, type CodexPermissionOptions } from './permissio
 import { codexUsage, saveUsage, type RunUsage } from './usage.js';
 import { steeringPump } from './steering.js';
 import { validateWorkerScope, workerInstructions } from './worker-scope.js';
+import { assertAdditionalFolders, codexFolderProfile } from './folder-access.js';
 
 export interface RuntimeResult { text: string; success: boolean; errorCode: string | null }
 const questionMethod = 'item/tool/requestUserInput';
@@ -28,15 +29,24 @@ function terminalError(error: any): string {
   if (info === 'serverOverloaded') return 'capacity';
   return typeof info === 'string' ? info : 'runtime_error';
 }
-export function verifySandbox(response: any, mode: Conversation['mode'], cwd: string, permissions?: CodexPermissionOptions | null) {
-  const selected = codexPermissionOptions(mode, permissions);
+export function verifySandbox(response: any, mode: Conversation['mode'], cwd: string, permissions?: CodexPermissionOptions | null, folders: readonly AdditionalFolder[] = [], profileId?: string) {
+  const selected = codexPermissionOptions(mode, permissions, folders);
   const sandbox = response?.sandbox;
   const expected = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }[selected.sandbox];
   const roots: string[] = sandbox?.writableRoots ?? [];
+  if (profileId) {
+    const canonical = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+    const allowed = folders.filter(f => f.access === 'read-write').map(f => canonical(f.path)).sort();
+    if (response.activePermissionProfile?.id !== profileId || response.activePermissionProfile?.extends != null ||
+        !Array.isArray(roots) || roots.some(p => typeof p !== 'string') ||
+        !isDeepStrictEqual(roots.map(canonical).sort(), allowed)) {
+      throw new BridgeError('sandbox_unavailable', 'Codex did not apply the approved folder profile exactly. No prompt was sent; update the CLI or check managed permissions.');
+    }
+  }
   if (sandbox?.type !== expected || (expected !== 'dangerFullAccess' && sandbox.networkAccess !== false) ||
       !isDeepStrictEqual(response.approvalPolicy, selected.approvalPolicy) || response.approvalsReviewer !== selected.approvalsReviewer ||
       resolve(response.cwd ?? '') !== resolve(cwd) ||
-      (expected === 'workspaceWrite' && (!Array.isArray(roots) || roots.some(p => typeof p !== 'string' || !inside(cwd, p)) || sandbox.excludeTmpdirEnvVar !== true || sandbox.excludeSlashTmp !== true))) {
+      (expected === 'workspaceWrite' && (!Array.isArray(roots) || (!profileId && roots.some(p => typeof p !== 'string' || !inside(cwd, p))) || sandbox.excludeTmpdirEnvVar !== true || sandbox.excludeSlashTmp !== true))) {
     throw new BridgeError('sandbox_unavailable', 'Codex did not apply the requested workspace sandbox and approval policy. No prompt was sent.');
   }
 }
@@ -64,7 +74,7 @@ export class CodexPermissions {
     if (!scope.dispatched || !scope.threadId || !scope.turnId || p?.threadId !== scope.threadId || p?.turnId !== scope.turnId ||
         this.signal.aborted || this.resolved.has(id) || this.store.getRun(this.run.id).cancelRequested || !this.store.heartbeat(this.run.id, this.token)) return deny;
     if (method !== questionMethod && this.conversation.mode === 'review') return deny;
-    if (method !== questionMethod && codexPermissionOptions(this.conversation.mode, this.run.permissions).approvalPolicy === 'never') return deny;
+    if (method !== questionMethod && codexPermissionOptions(this.conversation.mode, this.run.permissions, this.conversation.additionalFolders).approvalPolicy === 'never') return deny;
     let tool: string; let input: Record<string, unknown>; let reason: string;
     if (method === questionMethod) {
       if (!Array.isArray(p.questions) || !p.questions.length || p.questions.length > 10 || p.questions.some((q: any) => q.isSecret || typeof q.id !== 'string' || typeof q.question !== 'string') ||
@@ -109,7 +119,9 @@ export class CodexPermissions {
 export async function runCodex(settings: Config, store: Store, run: Run, conversation: Conversation, token: string,
   abort: AbortController, open = (executable: string, cwd: string) => new CodexClient(executable, cwd)): Promise<RuntimeResult> {
   if (!settings.codexExecutable) throw new BridgeError('cli_missing', 'Codex executable is missing. Set AGENT_BRIDGE_CODEX_PATH.');
-  const selected = codexPermissionOptions(conversation.mode, run.permissions);
+  assertAdditionalFolders(conversation);
+  const selected = codexPermissionOptions(conversation.mode, run.permissions, conversation.additionalFolders);
+  const folderProfile = codexFolderProfile(conversation);
   validateWorkerScope(conversation.scope ?? 'workspace', 'codex', conversation.mode, run.permissions);
   const fork = !conversation.sessionInitialized ? conversation.fork : null;
   saveDiagnostics(store, run.id, token, { dispatch: 'not_sent', shutdown: 'pending', transcript: 'not_started' });
@@ -189,10 +201,14 @@ export async function runCodex(settings: Config, store: Store, run: Run, convers
     const effort = run.effort === 'default' ? (conversation.effort !== 'default' ? conversation.effort : run.model === 'default' && model.supportedReasoningEfforts.some(e => e.reasoningEffort === configuredEffort) ? configuredEffort : model.defaultReasoningEffort) : run.effort;
     if (!model.supportedReasoningEfforts.some(e => e.reasoningEffort === effort)) throw new BridgeError('invalid_effort', 'This Codex model does not report support for the requested effort. Use list_models.');
     const overrides: Record<string, unknown> = { ...CODEX_CONFIG, 'model_reasoning_effort': effort };
+    if (folderProfile) {
+      overrides.permissions = { [folderProfile.id]: folderProfile.profile };
+      overrides.default_permissions = folderProfile.id;
+    }
     // Empty maps MERGE with the user config. Disable individual entries, including project entries.
     overrides.mcp_servers = Object.fromEntries(Object.keys(configResponse.config?.mcp_servers ?? {}).map(name => [name, { enabled: false }]));
     const params = { cwd: conversation.cwd, ...(conversation.fork ? { runtimeWorkspaceRoots: [conversation.cwd] } : {}), model: model.model, approvalsReviewer: selected.approvalsReviewer, approvalPolicy: selected.approvalPolicy,
-      sandbox: selected.sandbox, config: overrides,
+      ...(folderProfile ? { permissions: folderProfile.id } : { sandbox: selected.sandbox }), config: overrides,
       developerInstructions: workerInstructions(conversation) };
     if (abort.signal.aborted || store.getRun(run.id).cancelRequested) throw new BridgeError('cancelled', 'Run stopped before creating or resuming history.');
     if (fork) store.checkForkLease(run.id, token);
@@ -224,7 +240,7 @@ export async function runCodex(settings: Config, store: Store, run: Run, convers
     if (threadId && response.thread?.id !== threadId) throw new BridgeError('session_identity_changed', 'Codex resumed a different thread.');
     if (typeof response.thread?.id !== 'string') throw new BridgeError('codex_protocol', 'Codex did not return a thread ID.');
     threadId = response.thread.id;
-    verifySandbox(response, conversation.mode, conversation.cwd, selected);
+    verifySandbox(response, conversation.mode, conversation.cwd, selected, conversation.additionalFolders, folderProfile?.id);
     if (response.model !== model.model || response.reasoningEffort !== effort) throw new BridgeError('configuration_changed', 'Codex did not apply the selected model and effort. No prompt was sent.');
     // Native status is thread-specific; global config may still list disabled servers.
     let cursor: string | null = null; const cursors = new Set<string>();
@@ -237,13 +253,13 @@ export async function runCodex(settings: Config, store: Store, run: Run, convers
       if (cursors.size > 100) throw new BridgeError('codex_protocol', 'Too many MCP status pages.');
     } while (cursor);
     store.bindNativeSession(run.id, token, threadId!, response.model, response.reasoningEffort);
-    store.appendEvent(run.id, 'started', { runtime: 'codex', model: response.model, effortRequested: run.effort, effortApplied: effort, effortReported: true, sessionId: threadId, scope: conversation.scope ?? 'workspace', permissionsRequested: run.permissions ?? null, sandbox: response.sandbox, approvalPolicy: response.approvalPolicy, approvalsReviewer: response.approvalsReviewer,
+    store.appendEvent(run.id, 'started', { runtime: 'codex', model: response.model, effortRequested: run.effort, effortApplied: effort, effortReported: true, sessionId: threadId, scope: conversation.scope ?? 'workspace', additionalFolders: conversation.additionalFolders ?? [], permissionsRequested: run.permissions ?? null, sandbox: response.sandbox, approvalPolicy: response.approvalPolicy, approvalsReviewer: response.approvalsReviewer,
       ...(fork ? { forkTurnPinned: Boolean(fork.turnId) } : {}) });
     if (abort.signal.aborted || store.getRun(run.id).cancelRequested || !store.heartbeat(run.id, token)) throw new BridgeError('cancelled', 'Run stopped before dispatch.');
     saveDiagnostics(store, run.id, token, { dispatch: 'sent', transcript: 'unverified' });
     dispatched = true; // From here an unacknowledged write may have reached the model. Never retry it.
     const started = await client.request('turn/start', { threadId, model: model.model, effort, approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer,
-      sandboxPolicy: response.sandbox, input: [{ type: 'text', text: run.prompt, text_elements: [] }] });
+      ...(folderProfile ? { permissions: folderProfile.id } : { sandboxPolicy: response.sandbox }), input: [{ type: 'text', text: run.prompt, text_elements: [] }] });
     if (typeof started.turn?.id !== 'string' || (turnId && turnId !== started.turn.id)) throw new BridgeError('session_identity_changed', 'Codex returned a different turn identity.');
     turnId = started.turn.id;
     if (!finished) steering.open();

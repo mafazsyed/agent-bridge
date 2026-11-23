@@ -168,11 +168,37 @@ The adapter disables inherited MCP servers, apps, plugins, hooks and nested dele
 
 ## Permissions
 
-**Claude:** review mode exposes only Read, Glob, Grep and AskUserQuestion. Write mode adds Edit, Write and Bash. A pre-tool hook checks file/search paths, including symlinks; direct edits to Git metadata and agent configuration are denied. Project and user settings, external MCP servers and slash commands are not loaded by the bridge's runtime configuration.
+**Claude:** review mode exposes Read, Glob, Grep and AskUserQuestion; explicitly approved writable extra folders also enable bounded Edit/Write file tools. Write mode adds Edit, Write and Bash. A pre-tool hook checks file/search paths, including symlinks; direct edits to Git metadata and agent configuration are denied. Project and user settings, external MCP servers and slash commands are not loaded by the bridge's runtime configuration.
 
 With omitted/default Bridge permissions, every Claude Bash command requires a one-time host decision. The pending request contains its exact input. Approval must come from the human's existing authorization or a new human decision, never from Claude's request itself. Do not approve arbitrary commands just to clear a blocked job.
 
 **A worktree is not a sandbox.** An approved shell command can access outside it, use the network and run repository scripts. Git checkout can invoke configured filters in the explicitly selected trusted repository. Tool checks are not an OS security boundary against other local processes or filesystem races. Explicit native bypass/full-access selections remove ordinary approval or sandbox protections, as described below.
+
+### Additional folders for reviews
+
+A new review can read or edit explicitly approved folders without creating a write worktree or granting full host access. The main `cwd` stays read-only. Set each additional folder's access separately:
+
+```json
+{
+  "requestKey": "review-with-report-1",
+  "runtime": "codex",
+  "cwd": "/path/to/project",
+  "mode": "review",
+  "additionalFolders": [
+    { "path": "/path/to/briefs", "access": "read-only" },
+    { "path": "/path/to/reports", "access": "read-write" }
+  ],
+  "prompt": "Review the project using the approved brief and write your report in the reports folder."
+}
+```
+
+Use the same field for Claude. Omit `permissions` for compatible defaults. Claude review exposes Read/Glob/Grep and questions, plus Edit/Write only when a writable folder is approved; Bash stays unavailable. Its file hooks check both logical and physical paths. Codex uses a child-only native profile with read access to the project, approved folders and minimal runtime paths, and write access only to approved read-write folders. It keeps network disabled, temporary directories read-only and escalation off. The profile is verified before dispatch; an unsupported runtime or a widened policy fails without sending a prompt. No user permission configuration is written.
+
+With explicit Codex permissions, use `never` / `user`, and `workspace-write` when granting writable extras or `read-only` when all extras are read-only. Here `workspace-write` selects the bounded folder profile; it does not make the main review directory writable. Claude `acceptEdits` is supported with writable extras; Plan is incompatible with those grants, and review still rejects automatic approval and bypass modes.
+
+Folders must exist and be absolute, separate from the main workspace and non-overlapping. Their canonical paths and access are saved with the conversation. Omit `additionalFolders` on follow-ups; forks inherit the same grants and share those external folders. Changing the grants requires a new conversation. Old conversations migrate with no additional grants. Direct edits to Git metadata and agent configuration remain excluded. These grants authorize the requested task, not unrelated work. Native administration policies can restrict access further.
+
+Run the opt-in native acceptance after building with `AGENT_BRIDGE_LIVE=1 node tests/acceptance/approved-folders.mjs`. It uses temporary folders, tests Codex's actual OS sandbox and spends one real model turn in each runtime to verify reading a brief and writing a report. Its POSIX sandbox canary runs on macOS/Linux; Windows requires its own native acceptance. The automated suite covers the adapters, persistence, migration, forks, protected paths and symlink escapes without inference.
 
 ### Work outside the workspace
 
@@ -253,7 +279,7 @@ Codex requires three separate native fields:
 
 Pass that object as `permissions`. Sandboxes are `read-only`, `workspace-write` and `danger-full-access`. Approval policies are the installed protocol's supported `untrusted`, `on-request`, `never`, or a `granular` object with all five booleans: `sandbox_approval`, `rules`, `skill_approval`, `request_permissions`, `mcp_elicitations`. A reviewer is `user` (forward native requests to the host) or `auto_review` (Codex's own automatic review). The deprecated `guardian_subagent` alias and arbitrary named permission profiles are not exposed as Bridge selections. Availability is checked against the applied native response before every prompt, including resumes. `untrusted` is retained only where the native runtime supports it; current documentation may recommend newer policies.
 
-`never` means no approval prompts, **not** full access. Sandboxed selections keep network disabled and workspace-write excludes temporary roots. `danger-full-access` removes that sandbox, including its network boundary. Codex review workspaces accept only `read-only` / `never` / `user`; other combinations require a write worktree. Inherited native execution rules remain relevant, and external tools remain disabled. Flags for disabled tools in a granular policy do not enable those tools.
+`never` means no approval prompts, **not** full access. Sandboxed selections keep network disabled and workspace-write excludes temporary roots. `danger-full-access` removes that sandbox, including its network boundary. Codex reviews normally use `read-only` / `never` / `user`; approved writable additional folders use a bounded `workspace-write` profile with `never` / `user`. Other combinations require write mode. Inherited native execution rules remain relevant, and external tools remain disabled. Flags for disabled tools in a granular policy do not enable those tools.
 
 A new conversation saves its initial selection. Follow-ups can override `permissions` **for that run only**, just like model and effort; later omitted values return to the conversation default. This supports planning then editing in the same native session. Requests save their selection at submission, so queued jobs cannot change each other's settings. The run's `started` event reports the applied controls. Explicit `null` returns one run to the original Bridge policy.
 

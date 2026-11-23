@@ -64,13 +64,18 @@ test('runtime schemas reject cross keys, unknown aliases, incomplete granular po
 });
 
 async function runFixture(permissions: RuntimePermissions | null, work: (options: Options, f: ReturnType<typeof setup>, runId: string) => Promise<void>, override: {
-  scope?: 'workspace' | 'host'; applied?: string; initMode?: string; setError?: boolean; autoSupported?: boolean; unknownModel?: boolean; hooksApplied?: boolean;
+  reviewFolders?: boolean; scope?: 'workspace' | 'host'; applied?: string; initMode?: string; setError?: boolean; autoSupported?: boolean; unknownModel?: boolean; hooksApplied?: boolean;
   setupHang?: 'initialize' | 'models' | 'mode' | 'reinitialize'; cancelSetup?: boolean; drainHang?: boolean; abortDuringDrain?: boolean; failedResult?: boolean; drainError?: boolean; closeError?: boolean;
 } = {}) {
   const f = setup();
   const submitted = f.bridge.start({ requestKey: randomUUID(), prompt: 'fixture', cwd: f.root });
   const run = { ...f.bridge.store.getRun(submitted.run.id), permissions };
-  const conversation = { ...submitted.conversation, mode: 'write' as const, scope: override.scope };
+  const conversation = { ...submitted.conversation, mode: 'write' as 'review' | 'write', scope: override.scope, additionalFolders: [] as import('../src/types.js').AdditionalFolder[] };
+  if (override.reviewFolders) {
+    conversation.mode = 'review'; conversation.cwd = join(f.root, 'review');
+    for (const name of ['review', 'brief', 'output']) mkdirSync(join(f.root, name));
+    conversation.additionalFolders = [{ path: join(f.root, 'brief'), access: 'read-only' }, { path: join(f.root, 'output'), access: 'read-write' }];
+  }
   f.bridge.store.attachWorker(run.id, 'fixture', process.pid); f.bridge.store.claimRun(run.id, 'fixture');
   let received = false, closed = false, drained = false, options!: Options;
   const abort = new AbortController();
@@ -260,4 +265,22 @@ test('Claude host scope reaches native options and hooks while retaining the sel
     assert.equal((await hook(options, 'Write', { file_path: join(f.root, '..', '.codex', 'config.toml') }, 'acceptEdits') as any).hookSpecificOutput.permissionDecision, 'deny');
     assert.equal((await hook(options, 'Agent', {}, 'acceptEdits') as any).hookSpecificOutput.permissionDecision, 'deny');
   }, { scope: 'host' });
+});
+
+
+for (const permissionMode of [null, 'acceptEdits'] as const) test(`Claude approved review folders reach real SDK options and file hooks: ${permissionMode}`, async () => {
+  await runFixture(permissionMode ? { runtime: 'claude', permissionMode } : null, async (options, f) => {
+    assert.deepEqual(options.additionalDirectories, [join(f.root, 'brief'), join(f.root, 'output')]);
+    assert.deepEqual(options.tools, ['Read', 'Glob', 'Grep', 'AskUserQuestion', 'Edit', 'Write']);
+    assert.match((options.systemPrompt as { append: string }).append, /main review workspace is read-only/);
+    for (const tool of ['Read', 'Write', 'Edit']) {
+      const allowed = await hook(options, tool, { file_path: join(f.root, 'output', 'report.txt') }, permissionMode ?? undefined);
+      if (permissionMode) assert.deepEqual(allowed, {});
+      else assert.equal((allowed as any).hookSpecificOutput.permissionDecision, 'allow');
+    }
+    for (const file of [join(f.root, 'review', 'source.txt'), join(f.root, 'brief', 'brief.txt'), join(f.root, 'unapproved.txt'), join(f.root, 'output', '.codex', 'config.toml')]) {
+      assert.equal((await hook(options, 'Write', { file_path: file }, permissionMode ?? undefined) as any).hookSpecificOutput.permissionDecision, 'deny');
+    }
+    assert.equal((await hook(options, 'Bash', { command: 'echo forbidden' }, permissionMode ?? undefined) as any).hookSpecificOutput.permissionDecision, 'deny');
+  }, { reviewFolders: true });
 });

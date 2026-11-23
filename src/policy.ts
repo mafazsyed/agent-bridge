@@ -1,6 +1,6 @@
 import { realpathSync, existsSync } from 'node:fs';
 import { resolve, relative, dirname, basename, join, isAbsolute, sep } from 'node:path';
-import type { Mode, WorkerScope } from './types.js';
+import type { AdditionalFolder, Mode, WorkerScope } from './types.js';
 
 export const REVIEW_TOOLS = ['Read', 'Glob', 'Grep', 'AskUserQuestion'];
 export const WRITE_TOOLS = [...REVIEW_TOOLS, 'Write', 'Edit', 'Bash'];
@@ -15,8 +15,9 @@ export function physicalPath(path: string): string {
   return join(physicalPath(parent), basename(path));
 }
 export type Decision = { kind: 'allow' | 'ask' | 'deny'; reason: string };
-export function evaluateTool(cwd: string, mode: Mode, tool: string, input: Record<string, unknown>, scope: WorkerScope = 'workspace'): Decision {
-  if (!(mode === 'review' ? REVIEW_TOOLS : WRITE_TOOLS).includes(tool)) return { kind: 'deny', reason: 'Tool is outside this run’s declared capabilities.' };
+export function evaluateTool(cwd: string, mode: Mode, tool: string, input: Record<string, unknown>, scope: WorkerScope = 'workspace', folders: readonly AdditionalFolder[] = []): Decision {
+  const tools = mode === 'review' ? [...REVIEW_TOOLS, ...(folders.some(f => f.access === 'read-write') ? ['Write', 'Edit'] : [])] : WRITE_TOOLS;
+  if (!tools.includes(tool)) return { kind: 'deny', reason: 'Tool is outside this run’s declared capabilities.' };
   if (tool === 'AskUserQuestion') return { kind: 'ask', reason: 'Claude needs an answer to continue.' };
   if (tool === 'Bash') return input.run_in_background === true && scope !== 'host' ? { kind: 'deny', reason: 'Background commands are not supported.' } : { kind: 'ask', reason: 'Approve this exact command. Shell access is not confined by a Git worktree and can affect files or services outside it.' };
   const filter = tool === 'Glob' ? input.pattern : tool === 'Grep' ? input.glob : undefined;
@@ -29,9 +30,12 @@ export function evaluateTool(cwd: string, mode: Mode, tool: string, input: Recor
     cwd = realpathSync.native(cwd);
     const logical = resolve(cwd, pathValue);
     const physical = physicalPath(logical);
-    if (scope !== 'host' && (!within(cwd, logical) || !within(cwd, physical))) return { kind: 'deny', reason: 'Path is outside this conversation’s workspace.' };
-    const parts = (scope === 'host' ? logical : relative(cwd, logical)).split(sep);
-    const realParts = (scope === 'host' ? physical : relative(cwd, physical)).split(sep);
+    const editing = ['Write', 'Edit'].includes(tool);
+    const approved = folders.some(f => (!editing || f.access === 'read-write') && within(f.path, logical) && within(f.path, physical));
+    const workspace = within(cwd, logical) && within(cwd, physical) && (!editing || mode === 'write');
+    if (scope !== 'host' && !workspace && !approved) return { kind: 'deny', reason: 'Path is outside this conversation’s approved access.' };
+    const parts = (scope === 'host' || approved ? logical : relative(cwd, logical)).split(sep);
+    const realParts = (scope === 'host' || approved ? physical : relative(cwd, physical)).split(sep);
     if (['Write', 'Edit'].includes(tool) && [...parts, ...realParts].some(p => ['.git', '.claude', '.codex', '.agents', '.mcp.json'].includes(p.toLowerCase().replace(/[ .]+$/, '')))) {
       return { kind: 'deny', reason: 'Direct edits to Git metadata and agent configuration are disabled.' };
     }

@@ -43,11 +43,14 @@ createInterface({ input: process.stdin }).on('line', async line => {
         threadId = scenario === 'fork-same-id' ? m.params.threadId : 'fork-thread';
       } else if (m.method === 'thread/resume') threadId = m.params.threadId;
       if (scenario === 'before-dispatch-crash') { process.exit(1); break; }
-      const write = m.params.sandbox === 'workspace-write';
+      const profile = m.params.permissions ? m.params.config.permissions[m.params.permissions] : null;
+      const folderRoots = profile ? Object.entries(profile.filesystem).filter(([, access]) => access?.['.'] === 'write').map(([path]) => path) : [];
+      const write = profile ? folderRoots.length > 0 : m.params.sandbox === 'workspace-write';
       reply(m, { thread: { id: scenario === 'wrong-resume' ? 'other-thread' : threadId }, model: m.params.model,
         runtimeWorkspaceRoots: scenario === 'fork-roots' ? ['/wrong'] : m.params.runtimeWorkspaceRoots ?? [],
+        ...(profile && scenario !== 'profile-missing' ? { activePermissionProfile: { id: m.params.permissions, extends: profile.extends ?? null } } : {}),
         reasoningEffort: m.params.config.model_reasoning_effort, cwd: m.params.cwd, approvalPolicy: scenario === 'policy-downgrade' ? 'never' : m.params.approvalPolicy, approvalsReviewer: scenario === 'reviewer-downgrade' ? 'user' : m.params.approvalsReviewer,
-        sandbox: scenario === 'unsafe' || m.params.sandbox === 'danger-full-access' ? { type: 'dangerFullAccess' } : write ? { type: 'workspaceWrite', writableRoots: [m.params.cwd], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } : { type: 'readOnly', networkAccess: false } }); break;
+        sandbox: scenario === 'unsafe' || m.params.sandbox === 'danger-full-access' ? { type: 'dangerFullAccess' } : write ? { type: 'workspaceWrite', writableRoots: profile ? (scenario === 'profile-wide' ? [...folderRoots, m.params.cwd] : folderRoots) : [m.params.cwd], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } : { type: 'readOnly', networkAccess: false } }); break;
     }
     case 'mcpServerStatus/list': reply(m, { data: [{ name: 'bridge.with.dot', runtimeStatus: scenario === 'mcp-enabled' ? 'ready' : 'disabled' }], nextCursor: null }); break;
     case 'turn/start': {

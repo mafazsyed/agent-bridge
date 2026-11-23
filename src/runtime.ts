@@ -11,16 +11,18 @@ import type { Config } from './config.js';
 import { claudeOptions } from './claude-options.js';
 import { validatePermissions, type ClaudePermissions } from './permission-options.js';
 import { claudeUsage, saveUsage } from './usage.js';
+import { hasWritableFolders, assertAdditionalFolders } from './folder-access.js';
 import { validateWorkerScope, workerInstructions } from './worker-scope.js';
 
 // Native selections defer ordinary decisions to Claude; only Bridge's capability/path
 // boundaries may override them. The omitted setting retains the original policy.
 export function claudePermissionPolicy(conversation: Conversation, permissions?: ClaudePermissions | null) {
   const mode = permissions?.permissionMode === 'plan' ? 'review' : conversation.mode;
-  return { mode, tools: mode === 'review' ? REVIEW_TOOLS : WRITE_TOOLS,
+  const editTools = hasWritableFolders(conversation.additionalFolders) && mode === 'review' ? ['Edit', 'Write'] : [];
+  return { mode, tools: mode === 'review' ? [...REVIEW_TOOLS, ...editTools] : WRITE_TOOLS,
     permissionMode: permissions?.permissionMode ?? 'default',
-    allowedTools: permissions ? [] : ['Read', 'Glob', 'Grep', ...(mode === 'write' ? ['Edit', 'Write'] : [])],
-    evaluate: (tool: string, input: Record<string, unknown>) => evaluateTool(conversation.cwd, mode, tool, input, conversation.scope),
+    allowedTools: permissions ? [] : ['Read', 'Glob', 'Grep', ...(mode === 'write' ? ['Edit', 'Write'] : editTools)],
+    evaluate: (tool: string, input: Record<string, unknown>) => evaluateTool(conversation.cwd, mode, tool, input, conversation.scope, conversation.additionalFolders),
   };
 }
 
@@ -44,7 +46,8 @@ export function resultErrorCode(result: SDKResultMessage): string | null {
 }
 export async function runClaude(settings: Config, store: Store, run: Run, conversation: Conversation, token: string, abort: AbortController, open = query,
   timing = { setupMs: 30_000, drainMs: 10_000 }, sessionMessages = getSessionMessages) {
-  validatePermissions(run.permissions, 'claude', conversation.mode);
+  assertAdditionalFolders(conversation);
+  validatePermissions(run.permissions, 'claude', conversation.mode, conversation.additionalFolders);
   validateWorkerScope(conversation.scope ?? 'workspace', 'claude', conversation.mode, run.permissions);
   const fork = !conversation.sessionInitialized ? conversation.fork : null;
   let sourceMessageCount = 0;
@@ -86,7 +89,7 @@ export async function runClaude(settings: Config, store: Store, run: Run, conver
     } finally { release(); }
   };
   const options: Options = {
-    ...claudeOptions(settings), cwd: conversation.cwd, model: run.model, effort: run.effort as Options['effort'],
+    ...claudeOptions(settings), ...(conversation.additionalFolders?.length ? { additionalDirectories: conversation.additionalFolders.map(f => f.path) } : {}), cwd: conversation.cwd, model: run.model, effort: run.effort as Options['effort'],
     ...(fork ? { resume: fork.nativeId, forkSession: true, sessionId: conversation.id }
       : conversation.sessionInitialized ? { resume: conversation.id } : { sessionId: conversation.id }),
     abortController: abort, tools: policy.tools, allowedTools: policy.allowedTools,
@@ -229,7 +232,7 @@ export async function runClaude(settings: Config, store: Store, run: Run, conver
         catch (error) { throw new BridgeError('unknown_outcome', `Claude started but Bridge could not record its session: ${String(error).slice(0, 2000)}. Inspect the saved conversation before continuing.`); }
         runtimeVersion = event.claude_code_version;
         if (event.permissionMode !== policy.permissionMode) { noteModeMismatch(event.permissionMode); throw new BridgeError('unknown_outcome', 'Claude changed the selected permission mode after dispatch; tools are gated. Inspect the saved conversation before continuing.'); }
-        store.appendEvent(run.id, 'started', { model: event.model, effortRequested: run.effort, effortApplied: event.effort ?? null, effortReported: event.effort !== undefined, sessionId: event.session_id, scope: conversation.scope ?? 'workspace', permissionsRequested: native ?? null, permissionModeApplied: event.permissionMode, policy: native ? 'native' : 'bridge-controlled' });
+        store.appendEvent(run.id, 'started', { model: event.model, effortRequested: run.effort, effortApplied: event.effort ?? null, effortReported: event.effort !== undefined, sessionId: event.session_id, scope: conversation.scope ?? 'workspace', additionalFolders: conversation.additionalFolders ?? [], permissionsRequested: native ?? null, permissionModeApplied: event.permissionMode, policy: native ? 'native' : 'bridge-controlled' });
         if (!inputEnded) store.openSteering(run.id, token);
       } else if (event.type === 'system' && event.subtype === 'compact_boundary' && fork) {
         forkCompacted = true;

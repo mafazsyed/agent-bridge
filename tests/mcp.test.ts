@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -83,5 +83,15 @@ test('MCP advertises lifecycle tools and executes real handler/schema paths', as
     const duplicate = await client.callTool({ name: 'fork_conversation', arguments: forkInput });
     assert.equal((duplicate.structuredContent as any).result.run.id, forked.run.id);
     assert.equal((await client.callTool({ name: 'fork_conversation', arguments: { ...forkInput, cwd: root } })).isError, true);
+    const review = join(root, 'review'), briefs = join(root, 'briefs'), reports = join(root, 'reports');
+    for (const path of [review, briefs, reports]) mkdirSync(path);
+    const additionalFolders = [{ path: briefs, access: 'read-only' }, { path: reports, access: 'read-write' }];
+    const granted = await client.callTool({ name: 'start_run', arguments: { requestKey: 'approved-folders-mcp', prompt: 'Read brief and write report', cwd: review, additionalFolders } });
+    assert.equal(granted.isError, undefined);
+    assert.deepEqual((granted.structuredContent as any).result.conversation.additionalFolders, additionalFolders);
+    assert.equal((granted.structuredContent as any).result.conversation.mode, 'review');
+    const invalidAccess = await client.callTool({ name: 'start_run', arguments: { requestKey: 'bad-folder-access', prompt: 'x', cwd: review, additionalFolders: [{ path: reports, access: 'full' }] } });
+    assert.equal(invalidAccess.isError, true);
+
   } finally { await client.close(); await server.close(); bridge.close(); rmSync(root, { recursive: true, force: true }); }
 });

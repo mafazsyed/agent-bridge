@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { BridgeError, type Mode, type Runtime } from './types.js';
+import { BridgeError, type AdditionalFolder, type Mode, type Runtime } from './types.js';
+import { hasWritableFolders } from './folder-access.js';
 
 export const CLAUDE_PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'dontAsk', 'auto', 'bypassPermissions'] as const;
 export const CODEX_SANDBOXES = ['read-only', 'workspace-write', 'danger-full-access'] as const;
@@ -20,22 +21,23 @@ export type RuntimePermissions = z.infer<typeof runtimePermissionsSchema>;
 export type ClaudePermissions = Extract<RuntimePermissions, { runtime: 'claude' }>;
 export type CodexPermissionOptions = Extract<RuntimePermissions, { runtime: 'codex' }>;
 
-export function validatePermissions(permissions: RuntimePermissions | null | undefined, runtime: Runtime, mode: Mode) {
+export function validatePermissions(permissions: RuntimePermissions | null | undefined, runtime: Runtime, mode: Mode, folders: readonly AdditionalFolder[] = []) {
   if (!permissions) return;
   if (permissions.runtime !== runtime) throw new BridgeError('invalid_permissions', 'Permissions must belong to the selected runtime.');
-  if (permissions.runtime === 'claude' && mode === 'review' && ['acceptEdits', 'auto', 'bypassPermissions'].includes(permissions.permissionMode)) {
-    throw new BridgeError('invalid_permissions', 'Claude acceptEdits, auto and bypassPermissions require a write worktree. Review workspaces have no edit or command tools.');
+  const writable = hasWritableFolders(folders);
+  if (permissions.runtime === 'claude' && mode === 'review' && (['auto', 'bypassPermissions'].includes(permissions.permissionMode) || (permissions.permissionMode === 'acceptEdits' && !writable) || (permissions.permissionMode === 'plan' && writable))) {
+    throw new BridgeError('invalid_permissions', 'Claude review mode permits acceptEdits only with approved read-write folders, rejects Plan with writable grants, and never permits auto or bypassPermissions. Use write mode for general editing.');
   }
   if (runtime === 'codex' && mode === 'review' && permissions.runtime === 'codex' &&
-      (permissions.sandbox !== 'read-only' || permissions.approvalPolicy !== 'never' || permissions.approvalsReviewer !== 'user')) {
-    throw new BridgeError('invalid_permissions', 'Review workspaces require Codex read-only / never / user. Use a write worktree for other native permission settings.');
+      (permissions.sandbox !== (writable ? 'workspace-write' : 'read-only') || permissions.approvalPolicy !== 'never' || permissions.approvalsReviewer !== 'user')) {
+    throw new BridgeError('invalid_permissions', 'Codex review mode requires never / user, with read-only for read grants or workspace-write for approved writable folders. The main review workspace remains read-only under its folder profile.');
   }
 }
 
-export function codexPermissionOptions(mode: Mode, permissions?: RuntimePermissions | null): CodexPermissionOptions {
-  validatePermissions(permissions, 'codex', mode);
+export function codexPermissionOptions(mode: Mode, permissions?: RuntimePermissions | null, folders: readonly AdditionalFolder[] = []): CodexPermissionOptions {
+  validatePermissions(permissions, 'codex', mode, folders);
   return permissions as CodexPermissionOptions | undefined | null ?? {
-    runtime: 'codex', sandbox: mode === 'review' ? 'read-only' : 'workspace-write',
+    runtime: 'codex', sandbox: mode === 'review' && !hasWritableFolders(folders) ? 'read-only' : 'workspace-write',
     approvalPolicy: mode === 'review' ? 'never' : 'on-request', approvalsReviewer: 'user',
   };
 }

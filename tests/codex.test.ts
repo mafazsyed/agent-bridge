@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -242,4 +242,28 @@ for (const scope of ['workspace', 'host'] as const) test(`Codex outside patch ap
     await work;
     assert.deepEqual(f.events().find(e => e.fileDecision).fileDecision, { decision: scope === 'host' ? 'accept' : 'decline' });
   } finally { f.abort.abort(); await work.catch(() => {}); f.clean(); }
+});
+
+
+for (const scenario of ['early-complete', 'profile-missing', 'profile-wide']) test(`Codex approved review folders use a checked native profile on thread and turn: ${scenario}`, async () => {
+  const f = setup(scenario);
+  const cwd = join(f.root, 'review'), brief = join(f.root, 'brief'), output = join(f.root, 'output');
+  for (const path of [cwd, brief, output]) mkdirSync(path);
+  const c = { ...f.conversation, cwd, additionalFolders: [{ path: brief, access: 'read-only' as const }, { path: output, access: 'read-write' as const }] };
+  try {
+    const work = runCodex(f.settings, f.bridge.store, f.run, c, 'fixture', f.abort, f.open);
+    if (scenario !== 'early-complete') { await assert.rejects(work, { code: 'sandbox_unavailable' }); assert.equal(f.events().some(e => e.method === 'turn/start'), false); }
+    else {
+      assert.equal((await work).success, true);
+      const start = f.events().find(e => e.method === 'thread/start').params;
+      const turn = f.events().find(e => e.method === 'turn/start').params;
+      assert.equal(start.sandbox, undefined); assert.equal(turn.sandboxPolicy, undefined);
+      assert.equal(turn.permissions, start.permissions); assert.equal(turn.approvalPolicy, 'never');
+      assert.equal(start.config.default_permissions, start.permissions);
+      const profile = start.config.permissions[start.permissions];
+      assert.equal(profile.filesystem[cwd], 'read'); assert.equal(profile.filesystem[brief], 'read');
+      assert.equal(profile.filesystem[output]['.'], 'write'); assert.equal(profile.filesystem[output]['.codex'], 'read');
+      assert.equal(profile.network.enabled, false);
+    }
+  } finally { f.clean(); }
 });
