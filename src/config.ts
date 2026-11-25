@@ -8,7 +8,7 @@ export interface Config { stateDir: string; executable: string; codexExecutable?
 
 export function parseConcurrency(raw = 'unlimited'): ConcurrencyLimit {
   raw = raw.trim().toLowerCase();
-  if (raw === 'unlimited') return raw;
+  if (!raw || raw === 'unlimited') return 'unlimited';
   const value = Number(raw);
   if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(value)) {
     throw new BridgeError('invalid_config', 'AGENT_BRIDGE_MAX_ACTIVE must be a positive safe integer or unlimited.');

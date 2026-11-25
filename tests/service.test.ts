@@ -59,7 +59,11 @@ test('configuration defaults to unlimited concurrency and retains explicit finit
     assert.equal(config().maxActive, 99);
     process.env.AGENT_BRIDGE_MAX_ACTIVE = 'unlimited';
     assert.equal(config().maxActive, 'unlimited');
-    for (const invalid of ['0', '-1', '1.5', 'Infinity', '', '9007199254740992', 'NaN']) {
+    for (const blank of ['', ' ', '\t\r\n']) {
+      process.env.AGENT_BRIDGE_MAX_ACTIVE = blank;
+      assert.equal(config().maxActive, 'unlimited');
+    }
+    for (const invalid of ['0', '-1', '1.5', 'Infinity', '9007199254740992', 'NaN']) {
       process.env.AGENT_BRIDGE_MAX_ACTIVE = invalid;
       assert.throws(config, /positive safe integer or unlimited/);
     }
