@@ -67,8 +67,8 @@ test('Claude review tools distinguish read-only/write grants and deny the main w
   const f = fixture();
   try {
     const policy = claudePermissionPolicy({ ...f.c, runtime: 'claude' });
-    assert.ok(policy.tools.includes('Write')); assert.ok(policy.tools.includes('Edit'));
-    assert.equal(policy.tools.includes('Bash'), false);
+    assert.deepEqual(policy.tools, { type: 'preset', preset: 'claude_code' });
+    assert.equal(policy.evaluate('Bash', { command: 'echo no' }).kind, 'deny');
     for (const root of [f.cwd, f.brief, f.output]) assert.equal(policy.evaluate('Read', { file_path: join(root, 'x') }).kind, 'allow');
     assert.equal(policy.evaluate('Grep', { path: f.brief, pattern: 'x' }).kind, 'allow');
     assert.equal(policy.evaluate('Glob', { path: f.output, pattern: '**/*.txt' }).kind, 'allow');
@@ -77,7 +77,8 @@ test('Claude review tools distinguish read-only/write grants and deny the main w
       for (const root of [f.cwd, f.brief, f.outside]) assert.equal(policy.evaluate(tool, { file_path: join(root, 'x') }).kind, 'deny');
       for (const name of ['.git', '.claude', '.codex', '.agents', '.mcp.json']) assert.equal(policy.evaluate(tool, { file_path: join(f.output, 'nested', name, 'x') }).kind, 'deny');
     }
-    for (const tool of ['Agent', 'Bash', 'mcp__other']) assert.equal(policy.evaluate(tool, {}).kind, 'deny');
+    assert.equal(policy.evaluate('Bash', {}).kind, 'deny');
+    for (const tool of ['Agent', 'mcp__other']) assert.equal(policy.evaluate(tool, {}).kind, 'ask');
     assert.equal(policy.evaluate('Read', { file_path: join(f.outside, 'x') }).kind, 'deny');
     symlinkSync(f.outside, join(f.output, 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
     for (const tool of ['Read', 'Write', 'Edit']) assert.equal(policy.evaluate(tool, { file_path: join(f.output, 'escape', 'x') }).kind, 'deny');
@@ -114,7 +115,7 @@ test('Codex verifies a named profile with only approved writable roots and refus
     assert.equal(p.profile.filesystem[f.cwd], 'read');
     assert.equal(p.profile.filesystem[':root'], undefined);
     assert.equal(p.profile.network.enabled, false);
-    const response = { cwd: f.cwd, activePermissionProfile: { id: p.id, extends: null }, approvalPolicy: 'never', approvalsReviewer: 'user', sandbox: { type: 'workspaceWrite', writableRoots: [f.output], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } };
+    const response = { cwd: f.cwd, activePermissionProfile: { id: p.id, extends: null }, approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: { type: 'workspaceWrite', writableRoots: [f.output], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } };
     verifySandbox(response, 'review', f.cwd, null, f.folders, p.id);
     for (const change of [{ activePermissionProfile: null }, { activePermissionProfile: { id: p.id, extends: ':workspace' } }, { sandbox: { ...response.sandbox, writableRoots: [f.cwd, f.output] } }, { sandbox: { ...response.sandbox, networkAccess: true } }, { sandbox: { ...response.sandbox, excludeSlashTmp: false } }]) {
       assert.throws(() => verifySandbox({ ...response, ...change }, 'review', f.cwd, null, f.folders, p.id), { code: 'sandbox_unavailable' });
@@ -122,9 +123,22 @@ test('Codex verifies a named profile with only approved writable roots and refus
     const readOnly = { ...f.c, additionalFolders: [f.folders[0]!] };
     const readProfile = codexFolderProfile(readOnly)!;
     verifySandbox({ ...response, activePermissionProfile: { id: readProfile.id, extends: null }, sandbox: { type: 'readOnly', networkAccess: false } }, 'review', f.cwd, null, readOnly.additionalFolders, readProfile.id);
-    assert.equal(claudePermissionPolicy({ ...readOnly, runtime: 'claude' }).tools.includes('Write'), false);
+    assert.equal(claudePermissionPolicy({ ...readOnly, runtime: 'claude' }).evaluate('Write', { file_path: join(f.cwd, 'no') }).kind, 'deny');
     const instructions = workerInstructions(f.c);
     assert.match(instructions, /main review workspace is read-only/); assert.match(instructions, /read-write/); assert.match(instructions, /explicitly approved/);
+  } finally { f.clean(); }
+});
+
+test('native folder profiles allow only the selected executable, without exposing its containing directory', () => {
+  const f = fixture();
+  try {
+    const executable = join(f.outside, 'native-codex'); writeFileSync(executable, 'fixture');
+    const p = codexFolderProfile(f.c, executable)!;
+    assert.equal(p.profile.filesystem[executable], 'read');
+    assert.equal(p.profile.filesystem[f.outside], undefined);
+    assert.equal(p.profile.filesystem[join(f.outside, 'secret')], undefined);
+    assert.equal(p.profile.filesystem[':root'], undefined);
+    assert.equal(p.profile.filesystem[f.cwd], 'read');
   } finally { f.clean(); }
 });
 

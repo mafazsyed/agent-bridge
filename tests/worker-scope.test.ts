@@ -92,7 +92,7 @@ for (const runtime of ['claude', 'codex'] as const) test(`${runtime} instruction
   assert.match(host, /human owner has authorized work outside/); assert.match(host, /only as the human task describes/);
   assert.match(host, /pushes, merges, deployments and service management/);
   assert.doesNotMatch(host, /Stay within|Do not push|Do not read or modify that parent workspace/);
-  assert.match(host, /Do not delegate or modify agent configuration/);
+  assert.match(host, /Do not modify agent configuration/);
   assert.match(host, /"\/workspace with spaces "/);
 });
 
@@ -116,6 +116,6 @@ test('host file hooks allow outside operations and background requests while ret
     mkdirSync(join(outside, '.codex'));
     symlinkSync(join(outside, '.codex'), join(workspace, 'config-link'), process.platform === 'win32' ? 'junction' : 'dir');
     assert.equal(evaluateTool(workspace, 'write', 'Write', { file_path: 'config-link/config.toml' }, 'host').kind, 'deny');
-    assert.equal(evaluateTool(workspace, 'write', 'Agent', {}, 'host').kind, 'deny');
+    assert.equal(evaluateTool(workspace, 'write', 'Agent', {}, 'host').kind, 'ask');
   } finally { f.clean(); }
 });

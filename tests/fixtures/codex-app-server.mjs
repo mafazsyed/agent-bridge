@@ -22,8 +22,8 @@ createInterface({ input: process.stdin }).on('line', async line => {
     case 'account/read': reply(m, { account: scenario === 'signed-out' ? null : { type: 'chatgpt' }, requiresOpenaiAuth: true }); break;
     case 'account/rateLimits/read': reply(m, { rateLimits: { limitId: 'codex', primary: { usedPercent: 12, resetsAt: 1790000000, windowDurationMins: 300 } }, accountId: 'PRIVATE' }); break;
     case 'config/read': reply(m, { config: { model: 'native-model', model_reasoning_effort: 'high',
-      features: { apps: false, plugins: false, hooks: false, memories: false, multi_agent: false, multi_agent_v2: false, request_permissions_tool: false, code_mode: { enabled: false }, remote_control: false, js_repl: false, browser_use: false, computer_use: false, remote_plugin: false, plugin_hooks: false, skill_search: false, skill_mcp_dependency_install: false },
-      skills: { bundled: { enabled: false }, include_instructions: false }, web_search: 'disabled',
+      features: { apps: true, plugins: true, hooks: true, multi_agent: true, browser_use: true, computer_use: true, request_permissions_tool: true },
+      skills: { bundled: { enabled: true }, include_instructions: true }, web_search: 'live',
       mcp_servers: { 'bridge.with.dot': { command: 'must-not-start' } } } }); break;
     case 'model/list': {
       if (scenario === 'catalogue-refresh') {

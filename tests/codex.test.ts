@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, existsSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +26,13 @@ function setup(scenario: string, mode: 'review' | 'write' = 'review') {
 test('Codex discovery reads all native model pages without creating a thread', async () => {
   const f = setup('discovery'); const client = f.open();
   try { await client.initialize(); assert.equal((await codexModels(client))[0]?.model, 'native-model'); await client.close(); assert.equal(f.events().filter(e => e.method?.startsWith('thread/') || e.method?.startsWith('turn/')).length, 0); }
+  finally { await client.close(); f.clean(); }
+});
+test('native runtime launches the canonical executable behind an installation symlink', { skip: process.platform === 'win32' }, async () => {
+  const f = setup('canonical-executable'); const link = join(f.root, 'codex-link');
+  symlinkSync(process.execPath, link);
+  const client = new CodexClient(link, f.root, { args: [fixture, 'canonical-executable', join(f.root, 'canonical.jsonl')] });
+  try { await client.initialize(); assert.equal(client.child.spawnfile, realpathSync.native(process.execPath)); }
   finally { await client.close(); f.clean(); }
 });
 for (const [scenario, expected] of [['steer-ok', 'accepted'], ['steer-race', 'accepted'], ['steer-refused', 'rejected'], ['steer-unsupported', 'rejected'], ['steer-wrong-id', 'unknown'], ['steer-drop', 'unknown']]) test(`Codex real stdio steering: ${scenario}`, async () => {
@@ -80,19 +87,20 @@ test('usage storage failure cannot fail Codex transport or change a completed re
     assert.equal(attempts, 2, 'Exercise both the streamed snapshot and terminal update');
   } finally { f.clean(); }
 });
-for (const scenario of ['basic', 'early-complete', 'unknown-request']) test(`Codex completes ${scenario} and records native identity before dispatch`, async () => {
+for (const scenario of ['basic', 'early-complete', 'unknown-request', 'mcp-enabled']) test(`Codex completes ${scenario} and records native identity before dispatch`, async () => {
   const f = setup(scenario);
   try {
     const result = await runCodex(f.settings, f.bridge.store, f.run, f.conversation, 'fixture', f.abort, f.open);
     assert.equal(result.success, true); assert.equal(result.text, 'native result');
     const saved = f.bridge.store.getConversation(f.conversation.id); assert.equal(saved.nativeId, 'native-thread'); assert.equal(saved.model, 'native-model');
-    const start = f.events().find(e => e.method === 'thread/start'); assert.equal(start.params.approvalPolicy, 'never');
+    const start = f.events().find(e => e.method === 'thread/start'); assert.equal(start.params.approvalPolicy, 'on-request');
     assert.equal(start.params.config['windows.sandbox'], undefined, 'Never downgrade the native Windows sandbox');
-    assert.equal(start.params.config.mcp_servers['bridge.with.dot'].enabled, false);
+    assert.equal(start.params.config.mcp_servers, undefined, 'Preserve configured MCP servers');
+    assert.equal(Object.keys(start.params.config).some(k => /^(features\.|skills\.|web_search|project_doc)/.test(k)), false);
     assert.equal(f.events().find(e => e.method === 'turn/start').params.effort, 'high');
   } finally { f.clean(); }
 });
-for (const [scenario, code] of [['signed-out', 'auth_required'], ['unsafe', 'sandbox_unavailable'], ['mcp-enabled', 'external_tools_enabled'], ['before-dispatch-crash', 'codex_transport'], ['after-dispatch-crash', 'unknown_outcome'], ['invalid-json', 'unknown_outcome']]) test(`Codex fails safely: ${scenario}`, async () => {
+for (const [scenario, code] of [['signed-out', 'auth_required'], ['unsafe', 'sandbox_unavailable'], ['before-dispatch-crash', 'codex_transport'], ['after-dispatch-crash', 'unknown_outcome'], ['invalid-json', 'unknown_outcome']]) test(`Codex fails safely: ${scenario}`, async () => {
   const f = setup(scenario!);
   try { await assert.rejects(runCodex(f.settings, f.bridge.store, f.run, f.conversation, 'fixture', f.abort, f.open), { code }); }
   finally { f.clean(); }
@@ -258,7 +266,7 @@ for (const scenario of ['early-complete', 'profile-missing', 'profile-wide']) te
       const start = f.events().find(e => e.method === 'thread/start').params;
       const turn = f.events().find(e => e.method === 'turn/start').params;
       assert.equal(start.sandbox, undefined); assert.equal(turn.sandboxPolicy, undefined);
-      assert.equal(turn.permissions, start.permissions); assert.equal(turn.approvalPolicy, 'never');
+      assert.equal(turn.permissions, start.permissions); assert.equal(turn.approvalPolicy, 'on-request');
       assert.equal(start.config.default_permissions, start.permissions);
       const profile = start.config.permissions[start.permissions];
       assert.equal(profile.filesystem[cwd], 'read'); assert.equal(profile.filesystem[brief], 'read');

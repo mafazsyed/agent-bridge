@@ -29,8 +29,8 @@ export function validatePermissions(permissions: RuntimePermissions | null | und
     throw new BridgeError('invalid_permissions', 'Claude review mode permits acceptEdits only with approved read-write folders, rejects Plan with writable grants, and never permits auto or bypassPermissions. Use write mode for general editing.');
   }
   if (runtime === 'codex' && mode === 'review' && permissions.runtime === 'codex' &&
-      (permissions.sandbox !== (writable ? 'workspace-write' : 'read-only') || permissions.approvalPolicy !== 'never' || permissions.approvalsReviewer !== 'user')) {
-    throw new BridgeError('invalid_permissions', 'Codex review mode requires never / user, with read-only for read grants or workspace-write for approved writable folders. The main review workspace remains read-only under its folder profile.');
+      (permissions.sandbox !== (writable ? 'workspace-write' : 'read-only') || !['never', 'on-request'].includes(permissions.approvalPolicy as string) || permissions.approvalsReviewer !== 'user')) {
+    throw new BridgeError('invalid_permissions', 'Codex review mode requires on-request or never / user, with read-only for read grants or workspace-write for approved writable folders. Local escalation is refused and the main review workspace remains read-only.');
   }
 }
 
@@ -38,6 +38,6 @@ export function codexPermissionOptions(mode: Mode, permissions?: RuntimePermissi
   validatePermissions(permissions, 'codex', mode, folders);
   return permissions as CodexPermissionOptions | undefined | null ?? {
     runtime: 'codex', sandbox: mode === 'review' && !hasWritableFolders(folders) ? 'read-only' : 'workspace-write',
-    approvalPolicy: mode === 'review' ? 'never' : 'on-request', approvalsReviewer: 'user',
+    approvalPolicy: 'on-request', approvalsReviewer: 'user',
   };
 }

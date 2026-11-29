@@ -2,24 +2,25 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { trackRuntime } from './runtime-process.js';
 import { stopReason, saveDiagnostics } from './run-diagnostics.js';
-import { query, getSessionMessages, type Options, type SDKResultMessage, type PermissionResult, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { query, getSessionMessages, type Options, type SDKResultMessage, type PermissionResult, type SDKUserMessage, type ElicitationResult } from '@anthropic-ai/claude-agent-sdk';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Store } from './store.js';
 import { BridgeError, type Conversation, type Run } from './types.js';
-import { evaluateTool, REVIEW_TOOLS, WRITE_TOOLS } from './policy.js';
+import { evaluateTool } from './policy.js';
 import type { Config } from './config.js';
 import { claudeOptions } from './claude-options.js';
 import { validatePermissions, type ClaudePermissions } from './permission-options.js';
 import { claudeUsage, saveUsage } from './usage.js';
 import { hasWritableFolders, assertAdditionalFolders } from './folder-access.js';
 import { validateWorkerScope, workerInstructions } from './worker-scope.js';
+import { elicitationInput, elicitationContent } from './elicitation.js';
 
 // Native selections defer ordinary decisions to Claude; only Bridge's capability/path
 // boundaries may override them. The omitted setting retains the original policy.
 export function claudePermissionPolicy(conversation: Conversation, permissions?: ClaudePermissions | null) {
   const mode = permissions?.permissionMode === 'plan' ? 'review' : conversation.mode;
   const editTools = hasWritableFolders(conversation.additionalFolders) && mode === 'review' ? ['Edit', 'Write'] : [];
-  return { mode, tools: mode === 'review' ? [...REVIEW_TOOLS, ...editTools] : WRITE_TOOLS,
+  return { mode, tools: { type: 'preset', preset: 'claude_code' } as const,
     permissionMode: permissions?.permissionMode ?? 'default',
     allowedTools: permissions ? [] : ['Read', 'Glob', 'Grep', ...(mode === 'write' ? ['Edit', 'Write'] : editTools)],
     evaluate: (tool: string, input: Record<string, unknown>) => evaluateTool(conversation.cwd, mode, tool, input, conversation.scope, conversation.additionalFolders),
@@ -89,7 +90,8 @@ export async function runClaude(settings: Config, store: Store, run: Run, conver
     } finally { release(); }
   };
   const options: Options = {
-    ...claudeOptions(settings), ...(conversation.additionalFolders?.length ? { additionalDirectories: conversation.additionalFolders.map(f => f.path) } : {}), cwd: conversation.cwd, model: run.model, effort: run.effort as Options['effort'],
+    ...claudeOptions(settings), projectConfigRoot: conversation.sourceCwd,
+    ...(conversation.additionalFolders?.length ? { additionalDirectories: conversation.additionalFolders.map(f => f.path) } : {}), cwd: conversation.cwd, model: run.model, effort: run.effort as Options['effort'],
     ...(fork ? { resume: fork.nativeId, forkSession: true, sessionId: conversation.id }
       : conversation.sessionInitialized ? { resume: conversation.id } : { sessionId: conversation.id }),
     abortController: abort, tools: policy.tools, allowedTools: policy.allowedTools,
@@ -135,6 +137,14 @@ export async function runClaude(settings: Config, store: Store, run: Run, conver
       if (decision.kind === 'deny') return { behavior: 'deny', message: decision.reason };
       if (!native && decision.kind === 'allow') return { behavior: 'allow', updatedInput: input };
       return ask(tool, input, context.signal, context.decisionReason);
+    },
+    onElicitation: async (request, context) => {
+      let input: Record<string, unknown>;
+      try { input = elicitationInput(request); } catch { return { action: 'decline' }; }
+      const answer = await ask('claude.mcpElicitation', input, context.signal);
+      if (answer.behavior !== 'allow') return { action: 'decline' };
+      const content = elicitationContent(input, answer.updatedInput?.answers as Record<string, string> | undefined);
+      return { action: 'accept', ...(content ? { content } : {}) } as ElicitationResult;
     },
   };
   let dispatch!: () => void;

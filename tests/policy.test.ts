@@ -5,12 +5,12 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { evaluateTool } from '../src/policy.js';
 
-test('review has no execution or write capability and confines reads', () => {
+test('review denies local shell/file edits and confines direct reads', () => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'bridge-policy-')));
   try {
     writeFileSync(join(root, 'source.txt'), 'fixture');
     assert.equal(evaluateTool(root, 'review', 'Read', { file_path: 'source.txt' }).kind, 'allow');
-    for (const tool of ['Write', 'Edit', 'Bash', 'Agent', 'mcp__arbitrary']) assert.equal(evaluateTool(root, 'review', tool, { file_path: 'source.txt' }).kind, 'deny');
+    for (const tool of ['Write', 'Edit', 'Bash']) assert.equal(evaluateTool(root, 'review', tool, { file_path: 'source.txt' }).kind, 'deny');
     assert.equal(evaluateTool(root, 'review', 'Read', { file_path: '../outside.txt' }).kind, 'deny');
     assert.equal(evaluateTool(root, 'review', 'Grep', { path: '/' }).kind, 'deny');
     assert.equal(evaluateTool(root, 'review', 'Glob', { pattern: '../**/*' }).kind, 'deny');
@@ -30,7 +30,7 @@ test('write mode gates commands, protects metadata and checks physical paths', (
   try {
     assert.equal(evaluateTool(root, 'write', 'Write', { file_path: 'new/nested/file.ts' }).kind, 'allow');
     assert.equal(evaluateTool(root, 'write', 'Bash', { command: 'npm test' }).kind, 'ask');
-    assert.equal(evaluateTool(root, 'write', 'Bash', { command: 'npm test', run_in_background: true }).kind, 'deny');
+    assert.equal(evaluateTool(root, 'write', 'Bash', { command: 'npm test', run_in_background: true }).kind, 'ask');
     for (const name of ['.GIT', '.Claude', '.CoDeX', '.AGENTS', '.MCP.JSON', '.git. ', '.Claude ']) {
       assert.equal(evaluateTool(root, 'write', 'Write', { file_path: `${name}/config` }).kind, 'deny', name);
     }

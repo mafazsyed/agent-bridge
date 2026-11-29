@@ -3,6 +3,7 @@ import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { BridgeError, NATIVE_DEFAULT, QUESTION_TOOLS, TERMINAL, type Conversation, type Effort, type Event, type Permission, type Run, type RunStatus } from './types.js';
+import { elicitationContent, ELICITATION_TOOLS } from './elicitation.js';
 import { runtimePermissionsSchema, type RuntimePermissions } from './permission-options.js';
 import type { ConcurrencyLimit } from './config.js';
 import type { RunDiagnostics } from './run-diagnostics.js';
@@ -710,7 +711,11 @@ export class Store {
         this.run(`UPDATE permissions SET decision = 'expired' WHERE id = ?`, id);
         return null;
       }
-      if (decision === 'allow' && QUESTION_TOOLS.includes(p.tool as string)) {
+      if (decision === 'allow' && ELICITATION_TOOLS.includes(p.tool as string)) {
+        const input = JSON.parse(p.input as string);
+        elicitationContent(input, answers);
+        if (input.mode === 'url' && answers !== undefined) throw new BridgeError('invalid_argument', 'Complete URL authentication in the browser; do not send credentials as answers.');
+      } else if (decision === 'allow' && QUESTION_TOOLS.includes(p.tool as string)) {
         const questions = (JSON.parse(p.input as string).questions ?? []) as Array<{ question?: unknown }>;
         if (!answers || !Array.isArray(questions) || !questions.length || questions.some(q => typeof q?.question !== 'string' || typeof answers[q.question] !== 'string' || !answers[q.question]?.trim())) {
           throw new BridgeError('answers_required', 'Supply a nonempty answer for each exact question text.');

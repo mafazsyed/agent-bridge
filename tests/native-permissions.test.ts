@@ -15,6 +15,7 @@ import { mkdirSync } from 'node:fs';
 import { BridgeError } from '../src/types.js';
 import { CodexRpcError } from '../src/codex-client.js';
 import type { query, Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { MCP_FORM_QUESTION } from '../src/elicitation.js';
 
 function setup() {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'bridge-native-permissions-')));
@@ -117,6 +118,29 @@ async function hook(options: Options, tool: string, input: any, mode?: string) {
   const callback = options.hooks!.PreToolUse![0]!.hooks[0]!;
   return callback({ hook_event_name: 'PreToolUse', session_id: 'fixture', transcript_path: 'fixture', cwd: options.cwd!, tool_name: tool, tool_input: input, tool_use_id: 'fixture', ...(mode ? { permission_mode: mode } : {}) }, 'fixture', { signal: new AbortController().signal });
 }
+test('Claude configured MCP/browser tools and native subagents reach the native permission engine', async () => {
+  await runFixture({ runtime: 'claude', permissionMode: 'default' }, async options => {
+    assert.deepEqual(options.tools, { type: 'preset', preset: 'claude_code' });
+    assert.deepEqual(options.settingSources, ['user', 'project', 'local']);
+    assert.equal(options.strictMcpConfig, undefined); assert.equal(options.extraArgs, undefined);
+    assert.ok(options.projectConfigRoot);
+    for (const tool of ['Agent', 'Skill', 'WebSearch', 'mcp__computer__screenshot', 'mcp__browser__click']) assert.deepEqual(await hook(options, tool, {}, 'default'), {});
+  });
+});
+test('Claude MCP elicitation uses the existing approval channel and preserves typed form answers', async () => {
+  await runFixture(null, async (options, f, runId) => {
+    const response = options.onElicitation!({ mode: 'form', serverName: 'fixture', message: 'Choose', requestedSchema: { type: 'object', properties: { count: { type: 'integer' } }, required: ['count'] } }, { signal: new AbortController().signal, requestId: 'native-form' });
+    await new Promise(r => setTimeout(r, 10));
+    const pending = f.bridge.store.pendingPermissions(runId)[0]!;
+    assert.equal(pending.tool, 'claude.mcpElicitation');
+    f.bridge.store.answerPermission(pending.id, 'allow', { [MCP_FORM_QUESTION]: '{"count":2}' });
+    assert.deepEqual(await response, { action: 'accept', content: { count: 2 } });
+    const denied = options.onElicitation!({ mode: 'url', serverName: 'fixture', message: 'Sign in', url: 'https://example.invalid/auth' }, { signal: new AbortController().signal, requestId: 'native-url' });
+    await new Promise(r => setTimeout(r, 10));
+    f.bridge.store.answerPermission(f.bridge.store.pendingPermissions(runId)[0]!.id, 'deny');
+    assert.deepEqual(await denied, { action: 'decline' });
+  });
+});
 for (const permissionMode of CLAUDE_PERMISSION_MODES) test(`Claude native ${permissionMode}: pass-through decisions with enforced boundaries`, async () => {
   const result = await runFixture({ runtime: 'claude', permissionMode }, async (options, f) => {
     assert.equal(options.permissionMode, permissionMode);
@@ -126,7 +150,9 @@ for (const permissionMode of CLAUDE_PERMISSION_MODES) test(`Claude native ${perm
     if (permissionMode === 'plan') assert.equal((edit as any).hookSpecificOutput.permissionDecision, 'deny');
     else assert.deepEqual(edit, {});
     assert.equal((await hook(options, 'Write', { file_path: join(f.root, '..', 'outside.txt') }, permissionMode) as any).hookSpecificOutput.permissionDecision, 'deny');
-    assert.equal((await hook(options, 'Bash', { command: 'echo test', run_in_background: true }, permissionMode) as any).hookSpecificOutput.permissionDecision, 'deny');
+    const background = await hook(options, 'Bash', { command: 'echo test', run_in_background: true }, permissionMode);
+    if (permissionMode === 'plan') assert.equal((background as any).hookSpecificOutput.permissionDecision, 'deny');
+    else assert.deepEqual(background, {});
     assert.equal((await hook(options, 'Write', { file_path: join(f.root, '.codex', 'config.toml') }, permissionMode) as any).hookSpecificOutput.permissionDecision, 'deny');
   });
   assert.equal(result.received, true); assert.equal(result.closed, true); assert.equal(result.drained, true);
@@ -263,7 +289,7 @@ test('Claude host scope reaches native options and hooks while retaining the sel
     assert.deepEqual(await hook(options, 'Write', { file_path: join(f.root, '..', 'host-file.txt') }, 'acceptEdits'), {});
     assert.deepEqual(await hook(options, 'Bash', { command: 'service fixture restart', run_in_background: true }, 'acceptEdits'), {});
     assert.equal((await hook(options, 'Write', { file_path: join(f.root, '..', '.codex', 'config.toml') }, 'acceptEdits') as any).hookSpecificOutput.permissionDecision, 'deny');
-    assert.equal((await hook(options, 'Agent', {}, 'acceptEdits') as any).hookSpecificOutput.permissionDecision, 'deny');
+    assert.deepEqual(await hook(options, 'Agent', {}, 'acceptEdits'), {});
   }, { scope: 'host' });
 });
 
@@ -271,7 +297,7 @@ test('Claude host scope reaches native options and hooks while retaining the sel
 for (const permissionMode of [null, 'acceptEdits'] as const) test(`Claude approved review folders reach real SDK options and file hooks: ${permissionMode}`, async () => {
   await runFixture(permissionMode ? { runtime: 'claude', permissionMode } : null, async (options, f) => {
     assert.deepEqual(options.additionalDirectories, [join(f.root, 'brief'), join(f.root, 'output')]);
-    assert.deepEqual(options.tools, ['Read', 'Glob', 'Grep', 'AskUserQuestion', 'Edit', 'Write']);
+    assert.deepEqual(options.tools, { type: 'preset', preset: 'claude_code' });
     assert.match((options.systemPrompt as { append: string }).append, /main review workspace is read-only/);
     for (const tool of ['Read', 'Write', 'Edit']) {
       const allowed = await hook(options, tool, { file_path: join(f.root, 'output', 'report.txt') }, permissionMode ?? undefined);

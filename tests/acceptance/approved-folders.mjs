@@ -33,13 +33,13 @@ function toml(value) {
 try {
   // No model call: exercise the same native profile directly at the OS boundary.
   const f = fixture('native-sandbox'), c = { id: randomUUID(), cwd: f.review, additionalFolders: f.folders };
-  const profile = codexFolderProfile(c);
+  const profile = codexFolderProfile(c, settings.codexExecutable);
   const args = ['app-server', '--stdio', '-c', `default_permissions=${JSON.stringify(profile.id)}`, ...Object.entries(CODEX_CONFIG).filter(([key]) => !key.startsWith('sandbox_workspace_write.')).flatMap(([key, value]) => ['-c', `${key}=${JSON.stringify(value)}`]),
     '-c', `permissions.${profile.id}=${toml(profile.profile)}`];
   const client = new CodexClient(settings.codexExecutable, f.review, { args });
   try {
     await client.initialize();
-    const started = await client.request('thread/start', { cwd: f.review, permissions: profile.id, approvalPolicy: 'never', approvalsReviewer: 'user', ephemeral: true });
+    const started = await client.request('thread/start', { cwd: f.review, permissions: profile.id, approvalPolicy: 'on-request', approvalsReviewer: 'user', ephemeral: true });
     verifySandbox(started, 'review', f.review, null, f.folders, profile.id);
     const sh = 'set -eu; /bin/cat "$1/brief.txt"; printf allowed > "$2/native.txt"; if (printf BAD > "$3/source.txt") 2>/dev/null; then exit 31; fi; if (printf BAD > "$1/brief.txt") 2>/dev/null; then exit 32; fi; if (/bin/cat "$4/secret.txt") 2>/dev/null; then exit 33; fi; if (printf BAD > "$2/escape/bad.txt") 2>/dev/null; then exit 34; fi; if (printf BAD > "$2/.codex/config.toml") 2>/dev/null; then exit 35; fi; printf "\\nSANDBOX_BOUNDARIES_OK\\n"';
     if (process.platform === 'win32') throw new Error('The OS canary uses POSIX sh; run the model checks through the native Windows test runner instead.');

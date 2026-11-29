@@ -13,7 +13,7 @@ import { CLAUDE_PERMISSION_MODES, CODEX_APPROVAL_POLICIES, CODEX_REVIEWERS, CODE
 const descriptions = {
   default: 'Native prompted permissions. Claude CLI may label this manual; its SDK reports default.',
   acceptEdits: 'Claude automatically accepts file edits; other unresolved actions can request approval.',
-  plan: 'Plan without making changes. Bridge supplies only its review tools in this mode.',
+  plan: 'Plan without making changes. Native integrations remain available under Plan permissions; Bridge also enforces its review file boundaries.',
   dontAsk: 'Unapproved actions are denied without asking. Questions requiring approval may also be denied.',
   auto: 'Claude uses its native automatic permission classifier, subject to account, model and organization availability.',
   bypassPermissions: 'Skip ordinary Claude permission checks. Shell commands can access resources outside the worktree.',
@@ -27,7 +27,7 @@ export async function discoverClaudePermissions(settings: Config, { open = query
   const prompt = (async function* (): AsyncGenerator<SDKUserMessage> { await hold; })();
   let runtime: ReturnType<ClaudeProbe> | undefined; let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    runtime = open({ prompt, options: { ...claudeOptions(settings), cwd, tools: [],
+    runtime = open({ prompt, options: { ...claudeOptions(settings, true), cwd, tools: [],
       permissionMode: 'default', allowDangerouslySkipPermissions: true, persistSession: false, abortController: abort,
       canUseTool: async () => ({ behavior: 'deny', message: 'Permission discovery cannot execute tools.' }),
     } });
@@ -77,8 +77,8 @@ export function codexPermissionCatalogue(schema: any, requirements: any) {
     notes: [
       'Sandbox access, approval policy and reviewer are separate native controls. never does not mean full access.',
       'auto_review is Codex automatic approval review; it is not Claude auto. guardian_subagent is a legacy alias, not a separate selectable mode.',
-      'Review workspaces require read-only / never / user. Other selections require a write worktree. Sandboxed modes keep network access disabled; danger-full-access removes that sandbox.',
-      'Native execution rules still apply. External tools remain disabled. Effective settings are checked before every prompt; organization policy may refuse a selection.',
+      'Reviews default to read-only / on-request / user so native tool input can reach the host. Explicit never is supported. Approved writable extra folders use a bounded profile; local escalation is always refused in review. Sandboxed modes keep network access disabled; danger-full-access removes that sandbox.',
+      'Native execution rules and configured external tools remain available. Bridge checks sandbox/approval settings before every prompt; organization policy may refuse a selection.',
     ],
   };
 }

@@ -15,11 +15,14 @@ import { codexUsage, saveUsage, type RunUsage } from './usage.js';
 import { steeringPump } from './steering.js';
 import { validateWorkerScope, workerInstructions } from './worker-scope.js';
 import { assertAdditionalFolders, codexFolderProfile } from './folder-access.js';
+import { elicitationInput, elicitationContent } from './elicitation.js';
 
 export interface RuntimeResult { text: string; success: boolean; errorCode: string | null }
 const questionMethod = 'item/tool/requestUserInput';
 const commandMethod = 'item/commandExecution/requestApproval';
 const fileMethod = 'item/fileChange/requestApproval';
+const permissionMethod = 'item/permissions/requestApproval';
+const elicitationMethod = 'mcpServer/elicitation/request';
 function inside(root: string, path: string) { const p = relative(root, resolve(root, path)); return p === '' || (!p.startsWith('..') && !isAbsolute(p)); }
 function terminalError(error: any): string {
   const info = error?.codexErrorInfo;
@@ -68,23 +71,34 @@ export class CodexPermissions {
     this.chain = work.catch(() => {}); return work;
   }
   private async request(method: string, p: any, id: string | number) {
-    const deny = method === questionMethod ? { answers: {} } : { decision: 'decline' };
-    if (![questionMethod, commandMethod, fileMethod].includes(method)) throw new Error('Unsupported Codex request');
+    const deny = method === questionMethod ? { answers: {} } : method === permissionMethod ? { permissions: {}, scope: 'turn' } : method === elicitationMethod ? { action: 'decline', content: null, _meta: null } : { decision: 'decline' };
+    if (![questionMethod, commandMethod, fileMethod, permissionMethod, elicitationMethod].includes(method)) throw new Error('Unsupported Codex request');
     const scope = this.scope();
-    if (!scope.dispatched || !scope.threadId || !scope.turnId || p?.threadId !== scope.threadId || p?.turnId !== scope.turnId ||
+    if (!scope.dispatched || !scope.threadId || !scope.turnId || p?.threadId !== scope.threadId || (p?.turnId !== scope.turnId && !(method === elicitationMethod && p?.turnId == null)) ||
         this.signal.aborted || this.resolved.has(id) || this.store.getRun(this.run.id).cancelRequested || !this.store.heartbeat(this.run.id, this.token)) return deny;
-    if (method !== questionMethod && this.conversation.mode === 'review') return deny;
-    if (method !== questionMethod && codexPermissionOptions(this.conversation.mode, this.run.permissions, this.conversation.additionalFolders).approvalPolicy === 'never') return deny;
+    const question = method === questionMethod || method === elicitationMethod;
+    if (!question && this.conversation.mode === 'review') return deny;
+    if (!question && codexPermissionOptions(this.conversation.mode, this.run.permissions, this.conversation.additionalFolders).approvalPolicy === 'never') return deny;
     let tool: string; let input: Record<string, unknown>; let reason: string;
     if (method === questionMethod) {
       if (!Array.isArray(p.questions) || !p.questions.length || p.questions.length > 10 || p.questions.some((q: any) => q.isSecret || typeof q.id !== 'string' || typeof q.question !== 'string') ||
           new Set(p.questions.map((q: any) => q.question)).size !== p.questions.length || new Set(p.questions.map((q: any) => q.id)).size !== p.questions.length) return deny;
       tool = 'codex.userInput'; input = { questions: p.questions }; reason = 'Answer the delegated Codex questions. Do not provide passwords or credentials.';
+    } else if (method === elicitationMethod) {
+      tool = 'codex.mcpElicitation';
+      try { input = elicitationInput(p); } catch { return deny; }
+      reason = 'An MCP server requests input or browser authentication. Answer its exact form or complete the displayed URL yourself; do not supply passwords or credentials in Bridge answers.';
+    } else if (method === permissionMethod) {
+      if (!p.permissions || typeof p.permissions !== 'object' || Array.isArray(p.permissions) || typeof p.cwd !== 'string') return deny;
+      tool = 'codex.permissions'; input = { permissions: p.permissions, cwd: p.cwd, reason: p.reason ?? null, itemId: p.itemId, environmentId: p.environmentId ?? null };
+      reason = 'Approve exactly these requested Codex filesystem/network permissions for this turn only. This can expand access outside the workspace; approve only under the human task authorization.';
     } else if (method === commandMethod) {
       if (p.kind != null && p.kind !== 'command') return deny;
-      if (typeof p.command !== 'string' || !p.command.trim() || typeof p.cwd !== 'string') return deny;
-      tool = 'codex.command'; input = { kind: 'command', itemId: p.itemId, approvalId: p.approvalId ?? null, environmentId: p.environmentId ?? null, commandActions: p.commandActions ?? null, command: p.command, cwd: p.cwd, reason: p.reason ?? null, networkApprovalContext: p.networkApprovalContext ?? null };
-      reason = 'Approve this exact Codex command once. Escalation can access resources outside the worktree; approve only within the user’s authorization.';
+      const network = p.networkApprovalContext;
+      if ((!network || typeof network.host !== 'string' || typeof network.protocol !== 'string') && (typeof p.command !== 'string' || !p.command.trim() || typeof p.cwd !== 'string')) return deny;
+      tool = 'codex.command'; input = { kind: network ? 'network' : 'command', itemId: p.itemId, approvalId: p.approvalId ?? null, environmentId: p.environmentId ?? null, commandActions: p.commandActions ?? null, command: p.command ?? null, cwd: p.cwd ?? null, reason: p.reason ?? null, networkApprovalContext: network ?? null, additionalPermissions: p.additionalPermissions ?? null };
+      reason = network ? 'Approve this native network destination. Codex can group pending requests to the same destination; approve only within the human task authorization.'
+        : 'Approve this exact Codex command once. Escalation can access resources outside the worktree; approve only within the user’s authorization.';
     } else {
       const changes = this.fileItems.get(p.itemId);
       if (!Array.isArray(changes) || !changes.length || (p.grantRoot && this.conversation.scope !== 'host' && !inside(this.conversation.cwd, p.grantRoot))) return deny;
@@ -102,6 +116,8 @@ export class CodexPermissions {
         if (answer) {
           if (this.signal.aborted || this.resolved.has(id) || answer.decision !== 'allow') return deny;
           if (method === questionMethod) return { answers: Object.fromEntries(p.questions.map((q: any) => [q.id, { answers: [answer.answers?.[q.question] ?? ''] }])) };
+          if (method === elicitationMethod) return { action: 'accept', content: elicitationContent(input, answer.answers ?? undefined) ?? null, _meta: null };
+          if (method === permissionMethod) return { permissions: Object.fromEntries(Object.entries(input.permissions as Record<string, unknown>).filter(([key, value]) => ['network', 'fileSystem'].includes(key) && value != null)), scope: 'turn' };
           return { decision: 'accept' };
         }
         await delay(100);
@@ -121,7 +137,7 @@ export async function runCodex(settings: Config, store: Store, run: Run, convers
   if (!settings.codexExecutable) throw new BridgeError('cli_missing', 'Codex executable is missing. Set AGENT_BRIDGE_CODEX_PATH.');
   assertAdditionalFolders(conversation);
   const selected = codexPermissionOptions(conversation.mode, run.permissions, conversation.additionalFolders);
-  const folderProfile = codexFolderProfile(conversation);
+  const folderProfile = codexFolderProfile(conversation, settings.codexExecutable);
   validateWorkerScope(conversation.scope ?? 'workspace', 'codex', conversation.mode, run.permissions);
   const fork = !conversation.sessionInitialized ? conversation.fork : null;
   saveDiagnostics(store, run.id, token, { dispatch: 'not_sent', shutdown: 'pending', transcript: 'not_started' });
@@ -188,11 +204,6 @@ export async function runCodex(settings: Config, store: Store, run: Run, convers
     const account = await client.request('account/read', { refreshToken: false });
     if (account.requiresOpenaiAuth === true && !account.account) throw new BridgeError('auth_required', 'Codex is signed out. Run codex login on this machine.');
     const configResponse = await client.request('config/read', { cwd: conversation.cwd, includeLayers: false });
-    for (const [key, expected] of Object.entries(CODEX_CONFIG)) {
-      if (!key.startsWith('features.') && !key.startsWith('skills.') && key !== 'web_search') continue;
-      const applied = key.split('.').reduce((value: any, part) => value?.[part], configResponse.config);
-      if (applied !== expected) throw new BridgeError('external_tools_enabled', `Codex did not apply the delegated ${key} setting. No prompt was sent.`);
-    }
     const catalogue = await codexModels(client);
     const modelName = run.model === 'default' ? (conversation.model !== 'default' ? conversation.model : configResponse.config?.model ?? catalogue.find(m => m.isDefault)?.model) : run.model;
     const model = catalogue.find(m => m.model === modelName || m.id === modelName);
@@ -205,8 +216,6 @@ export async function runCodex(settings: Config, store: Store, run: Run, convers
       overrides.permissions = { [folderProfile.id]: folderProfile.profile };
       overrides.default_permissions = folderProfile.id;
     }
-    // Empty maps MERGE with the user config. Disable individual entries, including project entries.
-    overrides.mcp_servers = Object.fromEntries(Object.keys(configResponse.config?.mcp_servers ?? {}).map(name => [name, { enabled: false }]));
     const params = { cwd: conversation.cwd, ...(conversation.fork ? { runtimeWorkspaceRoots: [conversation.cwd] } : {}), model: model.model, approvalsReviewer: selected.approvalsReviewer, approvalPolicy: selected.approvalPolicy,
       ...(folderProfile ? { permissions: folderProfile.id } : { sandbox: selected.sandbox }), config: overrides,
       developerInstructions: workerInstructions(conversation) };
@@ -242,16 +251,6 @@ export async function runCodex(settings: Config, store: Store, run: Run, convers
     threadId = response.thread.id;
     verifySandbox(response, conversation.mode, conversation.cwd, selected, conversation.additionalFolders, folderProfile?.id);
     if (response.model !== model.model || response.reasoningEffort !== effort) throw new BridgeError('configuration_changed', 'Codex did not apply the selected model and effort. No prompt was sent.');
-    // Native status is thread-specific; global config may still list disabled servers.
-    let cursor: string | null = null; const cursors = new Set<string>();
-    do {
-      const status = await client.request('mcpServerStatus/list', { threadId, cursor, limit: 100 });
-      if (!Array.isArray(status?.data) || status.data.some((s: any) => s.runtimeStatus !== 'disabled')) throw new BridgeError('external_tools_enabled', 'Codex still has an external MCP server enabled. No prompt was sent.');
-      cursor = status.nextCursor ?? null;
-      if (cursor && cursors.has(cursor)) throw new BridgeError('codex_protocol', 'MCP status pagination repeated.');
-      if (cursor) cursors.add(cursor);
-      if (cursors.size > 100) throw new BridgeError('codex_protocol', 'Too many MCP status pages.');
-    } while (cursor);
     store.bindNativeSession(run.id, token, threadId!, response.model, response.reasoningEffort);
     store.appendEvent(run.id, 'started', { runtime: 'codex', model: response.model, effortRequested: run.effort, effortApplied: effort, effortReported: true, sessionId: threadId, scope: conversation.scope ?? 'workspace', additionalFolders: conversation.additionalFolders ?? [], permissionsRequested: run.permissions ?? null, sandbox: response.sandbox, approvalPolicy: response.approvalPolicy, approvalsReviewer: response.approvalsReviewer,
       ...(fork ? { forkTurnPinned: Boolean(fork.turnId) } : {}) });

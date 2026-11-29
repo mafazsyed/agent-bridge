@@ -103,7 +103,7 @@ export async function discoverAccountLimits(settings: Config, runtime: Runtime, 
     return await Promise.race([(async () => {
       if (runtime === 'claude') {
         claude = (options.openClaude ?? query)({ prompt: (async function* (): AsyncGenerator<SDKUserMessage> { await held; })(), options: {
-          ...claudeOptions(settings), cwd, abortController: abort, tools: [], permissionMode: 'dontAsk', persistSession: false,
+          ...claudeOptions(settings, true), cwd, abortController: abort, tools: [], permissionMode: 'dontAsk', persistSession: false,
           canUseTool: async () => ({ behavior: 'deny', message: 'Account-limit discovery cannot execute tools.' }),
         } });
         const read = claude.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;

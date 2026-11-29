@@ -44,7 +44,7 @@ export async function discoverModels(settings: Config, { open = query, timeoutMs
       timer = setTimeout(() => reject(new BridgeError('model_discovery_timeout', 'Claude model discovery timed out. Check the installed CLI and its sign-in, then retry.')), timeoutMs);
     });
     runtime = open({ prompt, options: {
-      ...claudeOptions(settings), cwd, abortController: abort, tools: [],
+      ...claudeOptions(settings, true), cwd, abortController: abort, tools: [],
       permissionMode: 'dontAsk', persistSession: false,
       canUseTool: async () => ({ behavior: 'deny', message: 'Model discovery cannot execute tools.' }),
     } });

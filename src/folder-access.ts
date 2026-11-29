@@ -1,5 +1,5 @@
 import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute, normalize, sep } from 'node:path';
+import { isAbsolute, normalize, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { BridgeError, type AdditionalFolder, type Conversation } from './types.js';
 import { within } from './policy.js';
@@ -39,13 +39,21 @@ export function assertAdditionalFolders(c: Conversation) {
 
 // A child-only native profile. No user configuration is written, and cwd is not
 // a writable root merely because a review has writable output folders.
-export function codexFolderProfile(c: Conversation) {
+export function codexFolderProfile(c: Conversation, executable?: string) {
   if (!c.additionalFolders?.length) return null;
   const filesystem: Record<string, string | Record<string, string>> = { ':minimal': 'read', [c.cwd]: 'read' };
   for (const f of c.additionalFolders) {
     filesystem[f.path] = f.access === 'read-only' ? 'read' : Object.fromEntries([
       ['.', 'write'], ...protectedNames.map(name => [name, 'read']),
     ]);
+  }
+  // Loading native project instructions launches the Codex executable inside the
+  // read sandbox. :minimal does not include arbitrary CLI installation paths.
+  // Allow only the selected program and its symlink target, never their directory.
+  if (executable) {
+    filesystem[resolve(executable)] = 'read';
+    try { filesystem[realpathSync.native(executable)] = 'read'; }
+    catch { throw new BridgeError('cli_missing', 'The selected Codex executable cannot be resolved.'); }
   }
   return { id: `agent-bridge-folders-${c.id}`, profile: { filesystem, network: { enabled: false } } };
 }

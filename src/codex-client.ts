@@ -1,5 +1,6 @@
 import { spawn, execFile, execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { BridgeError } from './types.js';
+import { realpathSync } from 'node:fs';
 
 export type RpcMessage = { id?: string | number; method?: string; params?: any; result?: any; error?: { code: number; message: string } };
 export class CodexRpcError extends BridgeError {
@@ -7,16 +8,6 @@ export class CodexRpcError extends BridgeError {
 }
 // These override child configuration only. Never write the user's Codex settings or copy auth.
 export const CODEX_CONFIG = {
-  'features.apps': false, 'features.plugins': false, 'features.hooks': false,
-  'features.memories': false, 'features.multi_agent': false, 'features.multi_agent_v2': false,
-  'features.request_permissions_tool': false, 'features.code_mode.enabled': false,
-  'features.remote_control': false, 'features.js_repl': false,
-  'features.browser_use': false, 'features.computer_use': false,
-  'features.remote_plugin': false, 'features.plugin_hooks': false,
-  'features.skill_search': false, 'features.skill_mcp_dependency_install': false,
-  'skills.include_instructions': false, 'skills.bundled.enabled': false,
-  'memories.generate_memories': false, 'memories.use_memories': false,
-  web_search: 'disabled', project_doc_max_bytes: 0,
   'sandbox_workspace_write.network_access': false,
   'sandbox_workspace_write.exclude_tmpdir_env_var': true,
   'sandbox_workspace_write.exclude_slash_tmp': true,
@@ -51,7 +42,11 @@ export class CodexClient {
     const args = options.args ?? ['app-server', '--stdio', ...Object.entries(CODEX_CONFIG).flatMap(([key, value]) => ['-c', `${key}=${JSON.stringify(value)}`])];
     this.failure = new Promise<never>((_, reject) => { this.rejectFailure = reject; });
     void this.failure.catch(() => {});
-    this.child = spawn(executable, args, { cwd, shell: false, windowsHide: true,
+    // The native instruction reader relaunches argv[0] inside its sandbox.
+    // Launch the real file so a Homebrew/npm symlink cannot fail exec there.
+    let command = executable;
+    try { command = realpathSync.native(executable); } catch { /* spawn reports a missing CLI through the normal failure channel. */ }
+    this.child = spawn(command, args, { cwd, shell: false, windowsHide: true,
       detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, AGENT_BRIDGE_DELEGATION_DEPTH: '1' } });
     process.once('exit', this.killOnExit);
