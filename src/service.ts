@@ -9,7 +9,7 @@ import { captureWorkspace } from './checkpoint.js';
 import { recovery, summarizeEvents } from './progress.js';
 import { Store, type CreateRunInput } from './store.js';
 import { BridgeError, CLAUDE_EFFORTS, NATIVE_DEFAULT, RUNTIMES, TERMINAL, isClaudeEffort, type Conversation, type Run, type Runtime, type StartInput, type ForkInput, type SteeringRequest } from './types.js';
-import type { Config } from './config.js';
+import { runtimeExecutable, runtimeSetup, type Config } from './config.js';
 import { resolveBase, forkBase } from './git.js';
 import { workerAlive } from './process-identity.js';
 import { runtimePermissionsSchema, validatePermissions } from './permission-options.js';
@@ -39,7 +39,6 @@ export const handoffSchema = z.object({
   checks: z.array(z.object({ description: z.string().min(1).max(1000), result: z.enum(['passed', 'failed', 'not_run', 'unknown']), evidenceSeq: z.number().int().positive().optional() }).strict()).max(30).default([]),
 }).strict();
 const DEFAULT_MAX_TURNS = 30;
-const executableFor = (settings: Config, runtime: Runtime) => runtime === 'codex' ? settings.codexExecutable : settings.executable;
 // A delegated runtime sets this for its children, so a delegated agent cannot fan out further delegations.
 export function delegationDepth(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.AGENT_BRIDGE_DELEGATION_DEPTH?.trim();
@@ -54,6 +53,8 @@ export function workerEnv(settings: Config, base: NodeJS.ProcessEnv = process.en
   return {
     ...base, AGENT_BRIDGE_HOME: settings.stateDir, AGENT_BRIDGE_CLAUDE_PATH: settings.executable,
     ...(settings.codexExecutable ? { AGENT_BRIDGE_CODEX_PATH: settings.codexExecutable } : {}),
+    ...(settings.agyExecutable ? { AGENT_BRIDGE_AGY_PATH: settings.agyExecutable } : {}),
+    ...(settings.agyGeminiDir ? { AGENT_BRIDGE_AGY_GEMINI_DIR: settings.agyGeminiDir } : {}),
     AGENT_BRIDGE_MAX_ACTIVE: String(settings.maxActive),
     // start() refuses nested delegation, so a launched worker is always the first level; its runtime children inherit this.
     AGENT_BRIDGE_DELEGATION_DEPTH: '1',
@@ -96,17 +97,16 @@ export class Bridge {
     const permissions = input.permissions === undefined ? saved?.permissions ?? null : input.permissions;
     validatePermissions(permissions, runtime, saved?.mode ?? input.mode ?? 'review', additionalFolders);
     validateWorkerScope(scope, runtime, saved?.mode ?? input.mode ?? 'review', permissions);
-    if (!executableFor(this.settings, runtime)) {
-      throw new BridgeError('cli_missing', runtime === 'codex'
-        ? 'Install Codex and run codex login (or set AGENT_BRIDGE_CODEX_PATH) before starting a new Codex run. Saved work remains available.'
-        : 'Install Claude Code and run claude auth login before starting a new run. Saved work remains available.');
+    if (!runtimeExecutable(this.settings, runtime)) throw new BridgeError('cli_missing', runtimeSetup(runtime));
+    if (runtime === 'antigravity' && additionalFolders.length) {
+      throw new BridgeError('unsupported_option', 'Antigravity does not yet support Bridge’s per-folder read/write grants.');
     }
     if (runtime === 'claude' && input.effort !== undefined && !isClaudeEffort(input.effort)) {
       throw new BridgeError('invalid_effort', `Claude effort must be one of ${CLAUDE_EFFORTS.join(', ')}.`);
     }
     // Codex runs one native turn per run, bounded by timeoutSeconds; it has no turn limit to honour.
-    if (runtime === 'codex' && input.maxTurns !== undefined) {
-      throw new BridgeError('unsupported_option', 'maxTurns is not supported for Codex runs; use timeoutSeconds to bound a run.');
+    if (runtime !== 'claude' && input.maxTurns !== undefined) {
+      throw new BridgeError('unsupported_option', 'maxTurns is available for Claude only. Use timeoutSeconds to bound this run.');
     }
     let conversation: Conversation;
     if (saved) {
@@ -124,7 +124,7 @@ export class Bridge {
       const mode = input.mode ?? 'review';
       if (mode === 'write' && !input.baseRef) throw new BridgeError('base_required', 'Write mode requires an explicit baseRef; uncommitted changes are not copied.');
       const base = mode === 'write' ? resolveBase(source, input.baseRef!) : null;
-      const defaults = runtime === 'codex' ? { model: NATIVE_DEFAULT, effort: NATIVE_DEFAULT } : { model: 'claude-opus-5-5', effort: 'high' };
+      const defaults = runtime !== 'claude' ? { model: NATIVE_DEFAULT, effort: NATIVE_DEFAULT } : { model: 'claude-opus-5-5', effort: 'high' };
       conversation = {
         id, runtime, permissions, scope, additionalFolders: normalizeAdditionalFolders(additionalFolders, source), nativeId: null, cwd: mode === 'write' ? join(realpathSync.native(this.settings.stateDir), 'worktrees', id) : source,
         sourceCwd: base?.repo ?? source, mode, model: input.model ?? defaults.model, effort: input.effort ?? defaults.effort,
@@ -132,7 +132,7 @@ export class Bridge {
         sessionInitialized: false, createdAt: Date.now(),
       };
     }
-    // Codex ignores maxTurns; the stored default only satisfies the ledger column.
+    // Only Claude uses the maxTurns value; the other adapters use the run deadline.
     return this.submit({
       conversation, requestKey: input.requestKey, fingerprint, prompt: input.prompt,
       model: input.model ?? conversation.model, effort: input.effort ?? conversation.effort,
@@ -153,11 +153,12 @@ export class Bridge {
       return { run: publicRun(prior), conversation: this.store.getConversation(prior.conversationId), created: false };
     }
     const { conversation: source, run: checkpoint } = this.store.forkSource(input.sourceConversationId);
+    if (source.runtime === 'antigravity') throw new BridgeError('fork_unsupported', 'Antigravity ACP session forks are not supported yet.');
     const permissions = input.permissions === undefined ? source.permissions ?? null : input.permissions;
     assertAdditionalFolders(source);
     validatePermissions(permissions, source.runtime, source.mode, source.additionalFolders);
     validateWorkerScope(source.scope ?? 'workspace', source.runtime, source.mode, permissions);
-    if (!executableFor(this.settings, source.runtime)) throw new BridgeError('cli_missing', `Install and sign in to the native ${source.runtime} CLI before forking.`);
+    if (!runtimeExecutable(this.settings, source.runtime)) throw new BridgeError('cli_missing', runtimeSetup(source.runtime));
     if (source.runtime === 'claude' && input.effort !== undefined && !isClaudeEffort(input.effort)) throw new BridgeError('invalid_effort', `Claude effort must be one of ${CLAUDE_EFFORTS.join(', ')}.`);
     if (source.runtime === 'codex' && input.maxTurns !== undefined) throw new BridgeError('unsupported_option', 'maxTurns is not supported for Codex; use timeoutSeconds.');
     const id = randomUUID();

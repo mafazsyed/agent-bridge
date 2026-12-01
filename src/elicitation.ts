@@ -2,7 +2,7 @@ import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv
 import { BridgeError } from './types.js';
 
 export const MCP_FORM_QUESTION = 'MCP form response (JSON)';
-export const ELICITATION_TOOLS = ['claude.mcpElicitation', 'codex.mcpElicitation'];
+export const ELICITATION_TOOLS = ['claude.mcpElicitation', 'codex.mcpElicitation', 'antigravity.mcpElicitation'];
 export interface ElicitationInput {
   serverName: string; message: string; mode?: string; url?: string;
   requestedSchema?: Record<string, unknown>; elicitationId?: string;

@@ -30,14 +30,13 @@ type Param = string | number | null;
 
 const ACTIVE = `status IN ('queued', 'running', 'needs_input')`;
 
-const SCHEMA_VERSION = 9;
-const RUNTIME_COLUMN = `runtime TEXT NOT NULL DEFAULT 'claude' CHECK (runtime IN ('claude', 'codex'))`;
+const SCHEMA_VERSION = 10;
+const RUNTIME_COLUMN = `runtime TEXT NOT NULL DEFAULT 'claude' CHECK (runtime IN ('claude', 'codex', 'antigravity'))`;
 
 // Private columns: ord gives deterministic insertion order, ack_unknown_through is the highest unknown
 // run ord a request explicitly acknowledged, and consumed lets a worker take a decision at most once.
 // Indexes on migrated columns are created by the migration, after those columns exist.
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS conversations (
+const CONVERSATIONS = `(
   ord INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
   ${RUNTIME_COLUMN},
@@ -51,7 +50,9 @@ CREATE TABLE IF NOT EXISTS conversations (
   branch TEXT,
   session_initialized INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
-);
+)`;
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS conversations ${CONVERSATIONS};
 CREATE TABLE IF NOT EXISTS runs (
   ord INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
@@ -207,29 +208,56 @@ export class Store {
     this.tx(() => this.db.exec(SCHEMA));
     // Each step is idempotent and runs under BEGIN IMMEDIATE, so concurrent openers migrate exactly once.
     // Version 1 conversations were all Claude sessions, which use the conversation ID as session ID (native_id NULL).
-    this.tx(() => {
-      const columns = this.all('PRAGMA table_info(runs)');
-      if (!columns.some(c => c.name === 'worker_identity')) this.db.exec('ALTER TABLE runs ADD COLUMN worker_identity TEXT');
-      if (!columns.some(c => c.name === 'permissions_json')) this.db.exec('ALTER TABLE runs ADD COLUMN permissions_json TEXT');
-      if (!columns.some(c => c.name === 'usage_json')) this.db.exec('ALTER TABLE runs ADD COLUMN usage_json TEXT');
-      if (!columns.some(c => c.name === 'steering_open')) this.db.exec('ALTER TABLE runs ADD COLUMN steering_open INTEGER NOT NULL DEFAULT 0');
-      for (const name of ['diagnostics_json', 'checkpoint_json', 'handoff_json']) {
-        if (!columns.some(c => c.name === name)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${name} TEXT`);
+    // Rebuilding the parent table of runs requires disabling immediate foreign-key
+    // checks on this connection. The replacement and integrity check are atomic.
+    this.db.exec('PRAGMA foreign_keys = OFF');
+    try { this.tx(() => this.migrate()); }
+    catch (error) { this.db.close(); throw error; }
+    this.db.exec('PRAGMA foreign_keys = ON');
+  }
+
+  private migrate() {
+    const columns = this.all('PRAGMA table_info(runs)');
+    if (!columns.some(c => c.name === 'worker_identity')) this.db.exec('ALTER TABLE runs ADD COLUMN worker_identity TEXT');
+    if (!columns.some(c => c.name === 'permissions_json')) this.db.exec('ALTER TABLE runs ADD COLUMN permissions_json TEXT');
+    if (!columns.some(c => c.name === 'usage_json')) this.db.exec('ALTER TABLE runs ADD COLUMN usage_json TEXT');
+    if (!columns.some(c => c.name === 'steering_open')) this.db.exec('ALTER TABLE runs ADD COLUMN steering_open INTEGER NOT NULL DEFAULT 0');
+    for (const name of ['diagnostics_json', 'checkpoint_json', 'handoff_json']) {
+      if (!columns.some(c => c.name === name)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${name} TEXT`);
+    }
+    const eventColumns = this.all('PRAGMA table_info(events)');
+    if (!eventColumns.some(c => c.name === 'source_key')) this.db.exec('ALTER TABLE events ADD COLUMN source_key TEXT');
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS events_source ON events(run_id, source_key) WHERE source_key IS NOT NULL');
+    const conversationColumns = this.all('PRAGMA table_info(conversations)');
+    if (!conversationColumns.some(c => c.name === 'runtime')) this.db.exec(`ALTER TABLE conversations ADD COLUMN ${RUNTIME_COLUMN}`);
+    if (!conversationColumns.some(c => c.name === 'native_id')) this.db.exec('ALTER TABLE conversations ADD COLUMN native_id TEXT');
+    if (!conversationColumns.some(c => c.name === 'permissions_json')) this.db.exec('ALTER TABLE conversations ADD COLUMN permissions_json TEXT');
+    if (!conversationColumns.some(c => c.name === 'fork_json')) this.db.exec('ALTER TABLE conversations ADD COLUMN fork_json TEXT');
+    if (!conversationColumns.some(c => c.name === 'scope')) this.db.exec("ALTER TABLE conversations ADD COLUMN scope TEXT NOT NULL DEFAULT 'workspace' CHECK (scope IN ('workspace', 'host'))");
+    if (!conversationColumns.some(c => c.name === 'additional_folders_json')) this.db.exec('ALTER TABLE conversations ADD COLUMN additional_folders_json TEXT');
+    const definition = this.one("SELECT sql FROM sqlite_schema WHERE name = 'conversations'")?.sql;
+    if (typeof definition === 'string' && !definition.includes("'antigravity'")) {
+      const fields = 'ord, id, runtime, native_id, cwd, source_cwd, mode, model, effort, base_commit, branch, session_initialized, created_at, permissions_json, fork_json, scope, additional_folders_json';
+      const sequence = this.one("SELECT seq FROM sqlite_sequence WHERE name = 'conversations'")?.seq;
+      this.db.exec(`
+        CREATE TABLE conversations_v10 ${CONVERSATIONS};
+        ALTER TABLE conversations_v10 ADD COLUMN permissions_json TEXT;
+        ALTER TABLE conversations_v10 ADD COLUMN fork_json TEXT;
+        ALTER TABLE conversations_v10 ADD COLUMN scope TEXT NOT NULL DEFAULT 'workspace' CHECK (scope IN ('workspace', 'host'));
+        ALTER TABLE conversations_v10 ADD COLUMN additional_folders_json TEXT;
+        INSERT INTO conversations_v10 (${fields}) SELECT ${fields} FROM conversations;
+        DROP TABLE conversations;
+        ALTER TABLE conversations_v10 RENAME TO conversations;
+      `);
+      if (typeof sequence === 'number') {
+        const updated = this.db.prepare("UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = 'conversations'").run(sequence);
+        if (!updated.changes) this.db.prepare("INSERT INTO sqlite_sequence(name, seq) VALUES ('conversations', ?)").run(sequence);
       }
-      const eventColumns = this.all('PRAGMA table_info(events)');
-      if (!eventColumns.some(c => c.name === 'source_key')) this.db.exec('ALTER TABLE events ADD COLUMN source_key TEXT');
-      this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS events_source ON events(run_id, source_key) WHERE source_key IS NOT NULL');
-      const conversationColumns = this.all('PRAGMA table_info(conversations)');
-      if (!conversationColumns.some(c => c.name === 'runtime')) this.db.exec(`ALTER TABLE conversations ADD COLUMN ${RUNTIME_COLUMN}`);
-      if (!conversationColumns.some(c => c.name === 'native_id')) this.db.exec('ALTER TABLE conversations ADD COLUMN native_id TEXT');
-      if (!conversationColumns.some(c => c.name === 'permissions_json')) this.db.exec('ALTER TABLE conversations ADD COLUMN permissions_json TEXT');
-      if (!conversationColumns.some(c => c.name === 'fork_json')) this.db.exec('ALTER TABLE conversations ADD COLUMN fork_json TEXT');
-      if (!conversationColumns.some(c => c.name === 'scope')) this.db.exec("ALTER TABLE conversations ADD COLUMN scope TEXT NOT NULL DEFAULT 'workspace' CHECK (scope IN ('workspace', 'host'))");
-      if (!conversationColumns.some(c => c.name === 'additional_folders_json')) this.db.exec('ALTER TABLE conversations ADD COLUMN additional_folders_json TEXT');
-      this.db.exec("CREATE INDEX IF NOT EXISTS conversations_fork_source ON conversations(json_extract(fork_json, '$.conversationId'))");
-      this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS conversations_native ON conversations(runtime, native_id)');
-      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-    });
+      if (this.one('PRAGMA foreign_key_check')) throw new BridgeError('invalid_ledger', 'Agent Bridge migration detected a missing ledger reference.');
+    }
+    this.db.exec("CREATE INDEX IF NOT EXISTS conversations_fork_source ON conversations(json_extract(fork_json, '$.conversationId'))");
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS conversations_native ON conversations(runtime, native_id)');
+    this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
 
   close(): void {
@@ -716,9 +744,12 @@ export class Store {
         elicitationContent(input, answers);
         if (input.mode === 'url' && answers !== undefined) throw new BridgeError('invalid_argument', 'Complete URL authentication in the browser; do not send credentials as answers.');
       } else if (decision === 'allow' && QUESTION_TOOLS.includes(p.tool as string)) {
-        const questions = (JSON.parse(p.input as string).questions ?? []) as Array<{ question?: unknown }>;
+        const questions = (JSON.parse(p.input as string).questions ?? []) as Array<{ question?: unknown; options?: { id: string }[] }>;
         if (!answers || !Array.isArray(questions) || !questions.length || questions.some(q => typeof q?.question !== 'string' || typeof answers[q.question] !== 'string' || !answers[q.question]?.trim())) {
           throw new BridgeError('answers_required', 'Supply a nonempty answer for each exact question text.');
+        }
+        if (p.tool === 'antigravity.userInput' && questions.some(q => !q.options?.some(option => option.id === answers[q.question as string]))) {
+          throw new BridgeError('invalid_answers', 'Answer Antigravity questions with one of the offered option IDs.');
         }
       } else if (answers !== undefined) throw new BridgeError('invalid_argument', 'answers are only accepted when allowing a question.');
       this.run(`UPDATE permissions SET decision = ?, answers = ? WHERE id = ? AND decision = 'pending'`, decision, answers ? JSON.stringify(answers) : null, id);

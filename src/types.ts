@@ -5,8 +5,8 @@ import type { RunUsage } from './usage.js';
 export type Mode = 'review' | 'write';
 export interface AdditionalFolder { path: string; access: 'read-only' | 'read-write' }
 export type WorkerScope = 'workspace' | 'host';
-export type Runtime = 'claude' | 'codex';
-export const RUNTIMES = ['claude', 'codex'] as const satisfies readonly Runtime[];
+export const RUNTIMES = ['claude', 'codex', 'antigravity'] as const;
+export type Runtime = typeof RUNTIMES[number];
 export type ClaudeEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const satisfies readonly ClaudeEffort[];
 export const isClaudeEffort = (effort: string): effort is ClaudeEffort => (CLAUDE_EFFORTS as readonly string[]).includes(effort);
@@ -15,7 +15,7 @@ export type Effort = string;
 // Codex model/effort placeholder meaning "the native default"; replaced by the actual value once a session binds.
 export const NATIVE_DEFAULT = 'default';
 // Permission tools answered with { [exact question text]: answer }.
-export const QUESTION_TOOLS: readonly string[] = ['AskUserQuestion', 'codex.userInput'];
+export const QUESTION_TOOLS: readonly string[] = ['AskUserQuestion', 'codex.userInput', 'antigravity.userInput'];
 export type RunStatus = 'queued' | 'running' | 'needs_input' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
 export const TERMINAL: readonly RunStatus[] = ['succeeded', 'failed', 'cancelled', 'unknown'];
 export interface Conversation {

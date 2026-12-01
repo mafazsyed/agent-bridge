@@ -12,7 +12,7 @@ import { record, nonNegative, count, label } from './usage.js';
 interface Window { usedPercent: number | null; resetsAt: string | null; durationMinutes: number | null }
 export interface AccountLimits {
   runtime: Runtime;
-  source: 'claude-code' | 'codex';
+  source: 'claude-code' | 'codex' | 'antigravity';
   experimental: boolean;
   fetchedAt: string;
   status: 'available' | 'unavailable' | 'unsupported';
@@ -38,7 +38,7 @@ function window(raw: unknown, codex = false): Window | null {
     resetsAt: iso(codex ? v.resetsAt : v.resets_at, codex), durationMinutes: codex ? count(v.windowDurationMins) : null };
 }
 function empty(runtime: Runtime, status: AccountLimits['status'], reason: string | null = null): AccountLimits {
-  return { runtime, source: runtime === 'claude' ? 'claude-code' : 'codex', experimental: runtime === 'claude',
+  return { runtime, source: runtime === 'claude' ? 'claude-code' : runtime, experimental: runtime === 'claude',
     fetchedAt: new Date().toISOString(), scope: 'account', ordinaryUsageAllowed: null, status, buckets: [], extraUsage: null, availableResetCredits: null, reason };
 }
 function markAvailability(result: AccountLimits): AccountLimits {
@@ -89,6 +89,7 @@ type CodexProbe = Pick<CodexClient, 'initialize' | 'request' | 'close'>;
 export async function discoverAccountLimits(settings: Config, runtime: Runtime, options: {
   timeoutMs?: number; openClaude?: OpenClaude; openCodex?: (executable: string, cwd: string) => CodexProbe;
 } = {}): Promise<AccountLimits> {
+  if (runtime === 'antigravity') return empty(runtime, 'unsupported', 'Antigravity ACP does not expose a supported account limits endpoint.');
   const executable = runtime === 'claude' ? settings.executable : settings.codexExecutable;
   if (!executable) throw new BridgeError('cli_missing', `Install and sign in to ${runtime === 'claude' ? 'Claude Code' : 'Codex'} to read its account limits.`);
   const cwd = mkdtempSync(join(tmpdir(), 'agent-bridge-limits-'));

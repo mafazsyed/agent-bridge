@@ -4,6 +4,7 @@ import { codexPermissionOptions, type RuntimePermissions } from './permission-op
 export function validateWorkerScope(scope: WorkerScope, runtime: Runtime, mode: Mode, permissions?: RuntimePermissions | null) {
   if (scope === 'workspace') return;
   if (scope !== 'host') throw new BridgeError('invalid_scope', 'Unknown worker scope.');
+  if (runtime === 'antigravity') throw new BridgeError('unsupported_option', 'Antigravity delegation currently uses workspace scope.');
   if (mode !== 'write' || (permissions?.runtime === 'claude' && permissions.permissionMode === 'plan')) {
     throw new BridgeError('invalid_scope', 'Host scope requires write mode and cannot use Claude Plan mode.');
   }

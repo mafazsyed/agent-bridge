@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Config } from './config.js';
 import { BridgeError, type Runtime } from './types.js';
+import { discoverAntigravityPermissions } from './antigravity-options.js';
 import { claudeOptions } from './claude-options.js';
 import { CodexClient, CodexRpcError } from './codex-client.js';
 import { CLAUDE_PERMISSION_MODES, CODEX_APPROVAL_POLICIES, CODEX_REVIEWERS, CODEX_SANDBOXES } from './permission-options.js';
@@ -112,7 +113,10 @@ export function createPermissionDiscovery(settings: Config) {
   const pending = new Map<Runtime, Promise<unknown>>();
   return (runtime: Runtime): Promise<unknown> => {
     const current = pending.get(runtime); if (current) return current;
-    const next = (runtime === 'codex' ? discoverCodexPermissions(settings) : discoverClaudePermissions(settings)).finally(() => { pending.delete(runtime); });
+    const discover = {
+      claude: discoverClaudePermissions, codex: discoverCodexPermissions, antigravity: discoverAntigravityPermissions,
+    }[runtime];
+    const next = discover(settings).finally(() => { pending.delete(runtime); });
     pending.set(runtime, next); return next;
   };
 }

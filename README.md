@@ -1,26 +1,28 @@
 # Agent Bridge
 
-Persistent local delegation between Claude Code and Codex, available to MCP clients. Start a review or isolated implementation task, keep working, then inspect progress and continue the same native conversation.
+Persistent local delegation between Claude Code, Codex and Antigravity, available to MCP clients. Start a review or isolated implementation task, keep working, then inspect progress and continue the same native conversation.
 
 Public preview.
 
 ## How it works
 
-Codex can ask Claude to review its work. Claude can ask Codex to implement a change. Agent Bridge connects them and keeps the delegated conversations available.
+Codex can ask Claude to review its work. Claude can ask Antigravity to implement a change. Agent Bridge connects the runtimes and keeps the delegated conversations available.
 
 ```mermaid
 flowchart LR
-    main["Your main agent<br/>Codex or Claude Code"]
+    main["Your main agent<br/>Codex, Claude Code or Antigravity"]
     bridge["Agent Bridge<br/>Background jobs<br/>Saved conversations"]
     claude["Claude Code<br/>Your chosen model"]
     codex["Codex<br/>Your chosen model"]
+    agy["Antigravity<br/>Your chosen model"]
 
     main <-->|Tasks, follow-ups and results| bridge
     bridge <--> claude
     bridge <--> codex
+    bridge <--> agy
 ```
 
-- **Delegate:** choose Claude Code or Codex, then the model, effort level and permissions.
+- **Delegate:** choose Claude Code, Codex or Antigravity, then the model, effort level and permissions.
 - **Keep working:** your main agent stays available while the other agent works. It checks progress, handles questions or requested approvals, and retrieves results.
 - **Keep context:** continue the same conversation or fork it to try another approach. Write tasks use separate Git worktrees.
 
@@ -30,14 +32,14 @@ The bridge runs on your computer using your existing CLI installations and accou
 
 ### Set up with your agent
 
-Paste this into **Codex or Claude Code running on your computer**:
+Paste this into **Codex, Claude Code or Antigravity running on your computer**:
 
 ```text
 Install and set up Agent Bridge for me:
 https://github.com/mafazsyed/agent-bridge
 
 Read docs/setup.md in that repository and carry out the setup. Detect my OS
-and installed Codex / Claude Code CLIs, build Agent Bridge in a permanent
+and installed Codex, Claude Code and Antigravity CLIs, build Agent Bridge in a permanent
 folder, register its MCP server in the installed clients, and install the
 matching delegation skills. Reuse a working installation if one already exists.
 
@@ -47,11 +49,11 @@ it automatically. Let me handle any sign-in. Verify the setup, then tell me
 which delegation directions are ready and whether I need to restart anything.
 ```
 
-The agent handles installation and configuration; you handle any required sign-in or client approval. Both CLIs are needed for delegation between Codex and Claude Code. [Setup guide](docs/setup.md) · [Manual setup](#manual-setup)
+The agent handles installation and configuration; you handle any required sign-in or client approval. Install the CLI for each runtime you want to use. [Setup guide](docs/setup.md) · [Manual setup](#manual-setup)
 
 ### Manual setup
 
-Requirements: **Node 24+**, Git for implementation tasks, and the installed native executable for the runtime you want to delegate to (Claude Code, Codex, or both). Authenticate through the runtime itself: `claude auth login` or `codex login`. Agent Bridge does not collect credentials or provide a separate sign-in service.
+Requirements: **Node 24+**, Git for implementation tasks, and the installed native executable for the runtime you want to delegate to (Claude Code, Codex or Antigravity). Sign in using the native CLI with `claude auth login`, `codex login` or `agy acp --login`. Agent Bridge does not collect credentials or provide a separate sign-in service.
 
 Use a current native Codex CLI (this adapter is tested with **0.163.0**) for Codex delegation. Keep its bundled execution helpers beside the executable; do not copy only the main binary. Older or incompatible protocol/configuration responses fail without dispatching a prompt.
 
@@ -165,6 +167,30 @@ Codex uses the native `app-server` JSON-RPC protocol over private stdio, not a r
 On Windows, the adapter preserves the native sandbox implementation instead of downgrading it. Run from an interactive Windows logon: our native sandbox runner failed under SSH on the tested host, while the interactive session passed. On Ubuntu systems that restrict unprivileged user namespaces, the official Codex installation may need an administrator-managed AppArmor profile; the bridge does not disable host protections.
 
 The adapter preserves the installed Codex runtime’s configured MCP servers, apps, plugins, hooks, skills, web search, memory and native subagents. Bridge does not turn off browser/computer-use features or force experimental features on when the installed runtime has them disabled. It verifies the selected sandbox and approval policy before sending the prompt. Native enterprise restrictions still apply. Existing native execution rules can authorize commands outside the sandbox without a new bridge approval; this adapter does not erase your rules. Treat that native configuration as part of the trusted setup. The bridge itself never adds rules or grants standing approvals. Cancellation interrupts the exact turn and closes the app-server process tree it owns, including on the worker’s emergency exit. Windows sandbox commands can run under a separate OS account; native cleanup of those processes depends on the Windows session and sandbox setup. Transport loss after dispatch is an uncertain outcome and is never automatically retried.
+
+### Antigravity
+
+Install Google's Antigravity CLI (1.5.1 or newer) and sign in with `agy acp --login`. For a CLI outside the host's `PATH`, set `AGENT_BRIDGE_AGY_PATH` to the installed native executable. These commands check discovery without an inference prompt:
+
+```sh
+node dist/cli.js doctor antigravity
+node dist/cli.js models antigravity
+node dist/cli.js permissions antigravity
+```
+
+From Claude Code or Codex, call `start_run` with `runtime: "antigravity"`. Use the model and effort IDs from `list_models`. Bridge reads the options of each model from a temporary ACP session and checks your selection before the run. Continue with `conversationId` to use the same native history. On follow-ups you can change the model and effort for that turn.
+
+To delegate **from Antigravity**, register the same Bridge MCP server. Substitute absolute paths:
+
+```sh
+agy mcp add agent-bridge -- "/absolute/path/to/node" "/absolute/path/to/agent-bridge/dist/cli.js" mcp
+```
+
+Then ask Antigravity to call `start_run` for Claude or Codex and wait for the result. Keep your normal MCP permissions. Bridge reuses the native Antigravity CLI profile, including the signed-in account and configured tools, skills, plugins and hooks. Antigravity controls what is available to each session. On the tested 1.5.3 runtime, user-level MCP registration works and project-only `.agents/mcp_config.json` was not loaded. Set `AGENT_BRIDGE_AGY_GEMINI_DIR` only if you use a separate native Gemini directory. Bridge starts an owned `agy acp` process over stdio. [Google ACP guide](https://antigravity.google/docs/cli/acp) · [Google MCP guide](https://antigravity.google/docs/cli/mcp/)
+
+Reviews use native Plan mode, with edits and command approvals refused by Bridge. Plan is a native permissions mode. The terminal sandbox does not provide a read-only filesystem boundary for the Antigravity process and its external tools. Write runs use the usual isolated Git worktree and default to Antigravity's `default` mode. Select supported native modes explicitly with `permissions: {"runtime":"antigravity","mode":"…"}`; the available choices depend on the installed CLI and account. Bridge forwards one-time approvals and fixed-choice questions, and keeps the process running until the native result settles or the deadline is reached.
+
+Bridge captures reported turn usage and context occupancy. Native account limits, active steering, forks, per-folder grants and host scope are currently unavailable for Antigravity. Existing Claude and Codex conversations remain usable after the schema 10 migration. Back up your Bridge ledger before updating if you want to return to an earlier version.
 
 ## Permissions
 
@@ -420,6 +446,8 @@ There is no exactly-once execution guarantee, no promise that work survives a ma
 
 | Environment variable | Default |
 | --- | --- |
+| `AGENT_BRIDGE_AGY_PATH` | Optional absolute path to the Antigravity CLI |
+| `AGENT_BRIDGE_AGY_GEMINI_DIR` | Optional native Gemini directory, passed to `agy acp --gemini-dir` |
 | `AGENT_BRIDGE_HOME` | Dedicated `~/.agent-bridge` state directory |
 | `AGENT_BRIDGE_CLAUDE_PATH` | Native `claude` / `claude.exe` found on PATH |
 | `AGENT_BRIDGE_CODEX_PATH` | Native `codex` / `codex.exe`; standard npm native binary discovery on Windows |
@@ -466,3 +494,6 @@ See [validation](docs/validation.md) for the tested versions and coverage limits
 The MIT license covers this project; dependencies and Claude use retain their own terms. Design references are credited in [NOTICE](NOTICE).
 
 To repeat native integration acceptance after building, run `AGENT_BRIDGE_LIVE=1 node tests/acceptance/native-capabilities.mjs`. This uses two short native model turns and an isolated local MCP fixture. Claude loads its project MCP configuration; Codex uses an explicitly trusted fixture MCP server with the default read-only sandbox and on-request approvals. No user configuration is changed. Set `AGENT_BRIDGE_TEST_RUNTIME=claude` or `codex` to run one runtime. This is MCP integration coverage, not a desktop computer-use test.
+
+
+After building, set `AGENT_BRIDGE_LIVE=1` and run `node scripts/live-antigravity.mjs` to exercise all four delegation directions with the installed, signed-in runtimes and temporary Bridge state. Pass a direction such as `antigravity-to-codex` to run one case. Each case makes real model calls. The separate `scripts/live-antigravity-workspace.mjs` checks native configured MCP, isolated writes, Plan review and resume.

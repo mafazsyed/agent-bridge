@@ -3,6 +3,7 @@ import { config } from './config.js';
 import { Store } from './store.js';
 import { BridgeError, TERMINAL } from './types.js';
 import { runClaude, errorCode, resultErrorCode } from './runtime.js';
+import { runAntigravity } from './antigravity-runtime.js';
 import { runCodex } from './codex-runtime.js';
 import { prepareWorktree, snapshotFork } from './git.js';
 import { processIdentity, workerAlive } from './process-identity.js';
@@ -72,20 +73,24 @@ async function main() {
     await prepareWorktree(conversation, abort.signal);
     if (abort.signal.aborted || store.getRun(runId).cancelRequested) throw new BridgeError('cancelled', 'Run stopped during workspace preparation.');
     runtimeStarted = true;
-    const result = conversation.runtime === 'codex' ? await runCodex(settings, store, run, conversation, token, abort) : await (async () => {
+    const result = conversation.runtime === 'antigravity' ? await runAntigravity(settings, store, run, conversation, token, abort)
+      : conversation.runtime === 'codex' ? await runCodex(settings, store, run, conversation, token, abort) : await (async () => {
       const value = await runClaude(settings, store, run, conversation, token, abort);
       return { text: 'result' in value ? value.result : value.errors.join('\n'), success: !value.is_error, errorCode: resultErrorCode(value) };
     })();
     const text = result.text.slice(0, 1_000_000);
     // An explicit success is authoritative, even if cancellation raced its delivery.
     if (result.success) store.finishRun(runId, token, 'succeeded', text, null);
-    else if (reason) store.finishRun(runId, token, reason === 'cancelled' ? 'cancelled' : 'unknown', text, reason);
+    // A pending approval can be withdrawn before the worker's next abort poll.
+    else if (result.errorCode === 'cancelled' && store.getRun(runId).cancelRequested) {
+      store.finishRun(runId, token, 'cancelled', text, 'cancelled');
+    } else if (reason) store.finishRun(runId, token, reason === 'cancelled' ? 'cancelled' : 'unknown', text, reason);
     else store.finishRun(runId, token, 'failed', text, result.errorCode);
   } catch (error) {
     const code = error instanceof BridgeError ? error.code : errorCode(String(error));
-    // Both runtimes use cancelled only before prompt dispatch. Native Claude
-    // setup failures are also known unstarted work, even if the deadline raced.
-    const knownUnstarted = !runtimeStarted || ['cancelled', 'permissions_unavailable', 'fork_source_missing', 'fork_unsupported', 'fork_setup_failed', 'fork_identity_invalid', 'fork_native_goal_unsupported'].includes(code);
+    // A cancelled exception is reserved for a pre-dispatch stop. Setup failures
+    // can also identify an unstarted run when the deadline races with startup.
+    const knownUnstarted = !runtimeStarted || ['cancelled', 'permissions_unavailable', 'fork_source_missing', 'fork_unsupported', 'fork_setup_failed', 'fork_identity_invalid', 'fork_native_goal_unsupported', 'unsupported_runtime', 'configuration_changed'].includes(code);
     const status = reason === 'cancelled' || (code === 'cancelled' && !reason) ? 'cancelled' : (reason && !knownUnstarted) || ['unknown_outcome', 'session_identity_changed'].includes(code) ? 'unknown' : 'failed';
     const text = error instanceof BridgeError && error.completedResult !== undefined
       ? `[Completion could not be verified: ${String(error).slice(0, 8000)}]\n\n${error.completedResult}`.slice(0, 1_000_000)

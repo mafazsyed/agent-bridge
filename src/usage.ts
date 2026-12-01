@@ -14,9 +14,9 @@ export interface Tokens {
   total: number | null;
 }
 export interface RunUsage {
-  runtime: 'claude' | 'codex';
+  runtime: 'claude' | 'codex' | 'antigravity';
   observedAt: string;
-  source: 'claude.result' | 'codex.thread/tokenUsage/updated';
+  source: 'claude.result' | 'codex.thread/tokenUsage/updated' | 'antigravity.session/update' | 'antigravity.session/prompt';
   // reported means a native result was received, not that the whole run succeeded.
   status: 'partial' | 'reported' | 'unavailable';
   reason: 'zeroed_error_result' | 'error_result' | 'not_reported' | null;
@@ -29,6 +29,7 @@ export interface RunUsage {
     models: { model: string; tokens: Tokens; estimatedCostUsd: number | null; costBasis: string | null }[] | null;
   };
   modelContextWindow: number | null;
+  contextTokensUsed?: number | null;
 }
 export function saveUsage(store: { recordUsage(runId: string, token: string, usage: RunUsage): boolean }, runId: string, token: string, usage: RunUsage): boolean {
   // Accounting is optional. Never interrupt native shutdown/flush or reject a

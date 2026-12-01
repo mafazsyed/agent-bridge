@@ -1,10 +1,10 @@
 # Set up Agent Bridge with your agent
 
-This guide is for Codex or Claude Code carrying out the [README setup prompt](../README.md#set-up-with-your-agent) on the user's computer. Install Agent Bridge, connect the installed clients and verify what works.
+This guide is for Codex, Claude Code or Antigravity carrying out the [README setup prompt](../README.md#set-up-with-your-agent) on the user's computer. Install Agent Bridge, connect the installed clients and verify what works.
 
 ## 1. Check the machine
 
-Detect the OS and shell. Locate Node, npm, Git, Claude Code and Codex with the shell's executable lookup; record absolute paths. Node must be version 24 or newer. Git is needed for this source installation and for delegated write tasks.
+Detect the OS and shell. Locate Node, npm, Git, Claude Code, Codex and Antigravity CLI (`agy`) with the shell's executable lookup; record absolute paths. Node must be version 24 or newer. Git is needed for this source installation and for delegated write tasks.
 
 Check the requirements in [Manual setup](../README.md#manual-setup), including native executables on Windows. A desktop app alone does not establish that its CLI is available.
 
@@ -14,6 +14,7 @@ If a prerequisite or agent CLI is missing or incompatible, explain the next step
 - [Git](https://git-scm.com/downloads)
 - [Claude Code](https://code.claude.com/docs/en/setup)
 - [Codex CLI](https://developers.openai.com/codex/cli/)
+- [Antigravity CLI](https://antigravity.google/download)
 
 Do not install or upgrade these prerequisites automatically. Continue any setup that does not depend on the missing item. With only one CLI, the bridge can still be built and registered, but delegation to the missing runtime is unavailable.
 
@@ -39,6 +40,7 @@ For each installed runtime, run its diagnostic:
 ```sh
 node dist/cli.js doctor claude
 node dist/cli.js doctor codex
+node dist/cli.js doctor antigravity
 ```
 
 Run only the applicable commands. The diagnostic reports the native executable and runtime version; it **does not test authentication**. Resolve any reported incompatibility before claiming that runtime is ready.
@@ -52,9 +54,10 @@ These are templates; substitute real paths and quote them for the detected shell
 ```sh
 codex mcp add agent-bridge -- "/absolute/path/to/node" "/absolute/path/to/agent-bridge/dist/cli.js" mcp
 claude mcp add --scope user agent-bridge -- "/absolute/path/to/node" "/absolute/path/to/agent-bridge/dist/cli.js" mcp
+agy mcp add agent-bridge -- "/absolute/path/to/node" "/absolute/path/to/agent-bridge/dist/cli.js" mcp
 ```
 
-If needed, add `--env "AGENT_BRIDGE_CLAUDE_PATH=/absolute/path/to/claude"` and/or `--env "AGENT_BRIDGE_CODEX_PATH=/absolute/path/to/codex"` before `--`, using the native executable paths reported by `doctor`. On Windows these must point to `.exe` files, not `.cmd` shims; keep bundled execution helpers in place. For Codex, put the environment options after `agent-bridge`; Claude accepts them before the server name.
+If needed, add `--env "AGENT_BRIDGE_CLAUDE_PATH=/absolute/path/to/claude"` and/or `--env "AGENT_BRIDGE_CODEX_PATH=/absolute/path/to/codex"` before `--`, using the native executable paths reported by `doctor`. On Windows these must point to `.exe` files, not `.cmd` shims; keep bundled execution helpers in place. For Codex, put the environment options after `agent-bridge`; Claude accepts them before the server name. For Antigravity, pass `--env` before the server name. Use `AGENT_BRIDGE_AGY_PATH` if a host cannot find `agy`.
 
 If a registration already exists, inspect it with `codex mcp get agent-bridge` or `claude mcp get agent-bridge`. Leave a matching registration alone. Back up configuration before changing an existing entry; preserve its unrelated settings, environment variables and permission choices.
 
@@ -77,9 +80,9 @@ Skill references: [Codex](https://developers.openai.com/codex/skills/) and [Clau
 
 ## 5. Verify and report
 
-Check the saved MCP registrations and run `node dist/cli.js models claude` and/or `node dist/cli.js models codex` for installed targets. These discover native models without sending an inference prompt. A catalogue is not proof of entitlement, remaining quota or a successful delegated task.
+Check the saved MCP registrations and run `node dist/cli.js models claude`, `node dist/cli.js models codex` or `node dist/cli.js models antigravity` for installed targets. These discover native models without sending an inference prompt. A catalogue is not proof of entitlement, remaining quota or a successful delegated task.
 
-If authentication is required, direct the user to `claude auth login` or `codex login`. The user completes sign-in in that runtime; never request passwords, tokens or returned login codes in chat.
+If authentication is required, direct the user to `claude auth login`, `codex login` or `agy acp --login`. The user completes sign-in in that runtime; never request passwords, tokens or returned login codes in chat.
 
 Reload or restart the host if it has not picked up the server and skills. Once available, use Agent Bridge's `list_conversations` to verify a tool round trip without starting a job. Do not print private conversation contents as part of the setup report.
 

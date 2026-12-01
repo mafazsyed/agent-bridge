@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { config } from './config.js';
+import { config, runtimeExecutable, runtimeSetup } from './config.js';
 import { Bridge, publicRun, requireTopLevel } from './service.js';
 import { serve } from './mcp.js';
 import { discoverModels } from './models.js';
+import { discoverAntigravityModels } from './antigravity-options.js';
 import { discoverCodexModels } from './codex-models.js';
-import { BridgeError } from './types.js';
+import { BridgeError, RUNTIMES, type Runtime } from './types.js';
 import { createPermissionDiscovery } from './permission-discovery.js';
 import { discoverAccountLimits } from './limits.js';
 
@@ -20,32 +21,29 @@ async function input(): Promise<string> {
 async function main() {
   const [command, arg, extra, cursor] = process.argv.slice(2);
   if (!command || command === '--help') {
-    console.log('Agent Bridge\n  mcp                     Start stdio MCP server\n  models [claude|codex]    List native models and effort capabilities\n  permissions [claude|codex]  Discover native permission controls\n  limits [claude|codex]    Read current account quota without inference\n  start                   Read start_run JSON from stdin\n  fork                    Read fork_conversation JSON from stdin\n  steer RUN_ID            Read {requestKey, prompt} JSON for live input\n  progress RUN_ID         Concise status, recovery and checkpoint\n  transcript RUN_ID [CURSOR]  Read normalized activity\n  checkpoint RUN_ID       Capture read-only Git workspace state\n  handoff RUN_ID          Read {summary, unfinishedWork, checks} JSON\n  get RUN_ID [CURSOR]      Read progress/results\n  wait RUN_ID [SECONDS] [CURSOR]  Wait for new progress (up to 50s)\n  cancel RUN_ID            Request cancellation\n  answer PERMISSION_ID    Read {decision, answers?} JSON from stdin\n  runs | conversations    List saved work\n  prune [DAYS]            Remove old task content; preserve receipts\n  doctor [claude|codex]    Check the native CLI and state directory\n\nRequires Node 24+ and authenticated Claude Code or Codex. See README for permissions and recovery.');
+    console.log('Agent Bridge\n  mcp                     Start stdio MCP server\n  models [claude|codex|antigravity]    List native models and effort capabilities\n  permissions [claude|codex|antigravity]  Discover native permission controls\n  limits [claude|codex|antigravity]    Read current account quota without inference\n  start                   Read start_run JSON from stdin\n  fork                    Read fork_conversation JSON from stdin\n  steer RUN_ID            Read {requestKey, prompt} JSON for live input\n  progress RUN_ID         Concise status, recovery and checkpoint\n  transcript RUN_ID [CURSOR]  Read normalized activity\n  checkpoint RUN_ID       Capture read-only Git workspace state\n  handoff RUN_ID          Read {summary, unfinishedWork, checks} JSON\n  get RUN_ID [CURSOR]      Read progress/results\n  wait RUN_ID [SECONDS] [CURSOR]  Wait for new progress (up to 50s)\n  cancel RUN_ID            Request cancellation\n  answer PERMISSION_ID    Read {decision, answers?} JSON from stdin\n  runs | conversations    List saved work\n  prune [DAYS]            Remove old task content; preserve receipts\n  doctor [claude|codex|antigravity]    Check the native CLI and state directory\n\nRequires Node 24+ and an authenticated Claude Code, Codex or Antigravity CLI. See README for permissions and recovery.');
     return;
   }
   const settings = config(false);
   if (command === 'limits') {
-    if (arg && !['claude', 'codex'].includes(arg)) throw new BridgeError('invalid_runtime', 'Runtime must be claude or codex.');
-    console.log(JSON.stringify(await discoverAccountLimits(settings, arg === 'codex' ? 'codex' : 'claude'), null, 2));
+    console.log(JSON.stringify(await discoverAccountLimits(settings, parseRuntime(arg)), null, 2));
     return;
   }
   if (command === 'permissions') {
-    if (arg && !['claude', 'codex'].includes(arg)) throw new BridgeError('invalid_runtime', 'Runtime must be claude or codex.');
-    console.log(JSON.stringify(await createPermissionDiscovery(settings)(arg === 'codex' ? 'codex' : 'claude'), null, 2));
+    console.log(JSON.stringify(await createPermissionDiscovery(settings)(parseRuntime(arg)), null, 2));
     return;
   }
   if (command === 'models') {
-    if (arg && !['claude', 'codex'].includes(arg)) throw new BridgeError('invalid_runtime', 'Runtime must be claude or codex.');
-    console.log(JSON.stringify(await (arg === 'codex' ? discoverCodexModels(settings) : discoverModels(settings)), null, 2));
+    const discover = { claude: discoverModels, codex: discoverCodexModels, antigravity: discoverAntigravityModels }[parseRuntime(arg)];
+    console.log(JSON.stringify(await discover(settings), null, 2));
     return;
   }
   if (command === 'doctor') {
-    if (arg && !['claude', 'codex'].includes(arg)) throw new BridgeError('invalid_runtime', 'Runtime must be claude or codex.');
-    const runtime = arg ?? 'claude';
-    const executable = runtime === 'codex' ? settings.codexExecutable : settings.executable;
-    if (!executable) throw new BridgeError('cli_missing', `Install the native ${runtime} CLI.`);
+    const runtime = parseRuntime(arg);
+    const executable = runtimeExecutable(settings, runtime);
+    if (!executable) throw new BridgeError('cli_missing', runtimeSetup(runtime));
     const version = execFileSync(executable, ['--version'], { encoding: 'utf8', timeout: 10_000, windowsHide: true }).trim();
-    console.log(JSON.stringify({ node: process.version, runtime, version, executable, stateDir: settings.stateDir, maxActive: settings.maxActive, authentication: `Not tested; use ${runtime === 'claude' ? 'claude auth login' : 'codex login'} if a task reports auth_required.` }, null, 2));
+    console.log(JSON.stringify({ node: process.version, runtime, version, executable, stateDir: settings.stateDir, maxActive: settings.maxActive, authentication: `Not tested. ${runtimeSetup(runtime)}` }, null, 2));
     return;
   }
   if (['start', 'fork', 'steer', 'cancel', 'answer', 'prune', 'checkpoint', 'handoff'].includes(command)) requireTopLevel();
@@ -81,6 +79,11 @@ async function main() {
     }
     console.log(JSON.stringify(result, null, 2));
   } finally { bridge.close(); }
+}
+function parseRuntime(arg?: string): Runtime {
+  const runtime = RUNTIMES.find(value => value === (arg ?? 'claude'));
+  if (!runtime) throw new BridgeError('invalid_runtime', `Runtime must be one of: ${RUNTIMES.join(', ')}.`);
+  return runtime;
 }
 function integer(value: string): number {
   const n = Number(value);

@@ -126,7 +126,7 @@ test('a version 1 ledger migrates in place, keeps Claude identity and accepts ex
 
   const db = new DatabaseSync(join(dir, 'bridge.sqlite'));
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 9);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 10);
     assert.match(String(db.prepare(`SELECT sql FROM sqlite_master WHERE name = 'conversations_native'`).get()?.sql), /UNIQUE INDEX .*\(runtime, native_id\)/);
     assert.throws(() => db.prepare(`UPDATE conversations SET runtime = 'other'`).run(), /CHECK constraint/);
   } finally { db.close(); }
