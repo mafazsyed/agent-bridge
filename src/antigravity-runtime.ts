@@ -2,6 +2,7 @@ import { client, methods, type CreateElicitationResponse, type RequestPermission
 import { setTimeout as delay } from 'node:timers/promises';
 import { AntigravityClient, agyArguments, agyError } from './antigravity-client.js';
 import { agySet, agySelect } from './antigravity-options.js';
+import { watchAntigravityOutcome } from './antigravity-outcome.js';
 import { runtimeSetup, type Config } from './config.js';
 import { elicitationContent, elicitationInput } from './elicitation.js';
 import { validatePermissions } from './permission-options.js';
@@ -14,6 +15,7 @@ import { workerInstructions, validateWorkerScope } from './worker-scope.js';
 import type { RuntimeResult } from './codex-runtime.js';
 
 const declined: RequestPermissionResponse = { outcome: { outcome: 'cancelled' } };
+const directMcpTitle = /^Run mcp_[A-Za-z0-9_-]+_[A-Za-z0-9_]+\??$/;
 
 export async function runAntigravity(settings: Config, store: Store, run: Run, conversation: Conversation,
   token: string, abort: AbortController,
@@ -28,6 +30,7 @@ export async function runAntigravity(settings: Config, store: Store, run: Run, c
   let dispatched = false;
   let active = false;
   let settled = false;
+  let verifiedOutcome = false;
   let answerText = '';
   let toolCompleted = false;
   let cancelledApproval = false;
@@ -88,12 +91,15 @@ export async function runAntigravity(settings: Config, store: Store, run: Run, c
     const nativeInput = record(tool.rawInput);
     // agy labels MCP calls as execute too. The native server/tool identity
     // distinguishes them from local shell execution, which Plan refuses.
-    const isMcp = typeof nativeInput.ServerName === 'string' && typeof nativeInput.ToolName === 'string' &&
+    const proxiedMcp = typeof nativeInput.ServerName === 'string' && nativeInput.ServerName.trim() !== '' &&
+      typeof nativeInput.ToolName === 'string' && nativeInput.ToolName.trim() !== '';
+    const isMcp = (proxiedMcp || directMcpTitle.test(tool.title?.trim() ?? '')) &&
       !['CommandLine', 'commandLine', 'command_line', 'command'].some(key => key in nativeInput);
     if (mode === 'plan' && (['edit', 'delete', 'move'].includes(tool.kind ?? '') ||
       (tool.kind === 'execute' && !isMcp))) return refused;
     const input = { toolCallId: tool.toolCallId, title: tool.title, kind: tool.kind,
-      locations: tool.locations, rawInput: tool.rawInput, options: { allow: allow.optionId, deny: deny?.optionId } };
+      locations: tool.locations, rawInput: tool.rawInput, content: tool.content,
+      options: { allow: allow.optionId, deny: deny?.optionId } };
     const answer = await ask('antigravity.tool', input, 'Approve this exact Antigravity action once under the human task authorization.', signal);
     if (!answer) return declined;
     return answer.decision === 'allow' ? { outcome: { outcome: 'selected', optionId: allow.optionId } } : refused;
@@ -148,6 +154,18 @@ export async function runAntigravity(settings: Config, store: Store, run: Run, c
   saveDiagnostics(store, run.id, token, { dispatch: 'not_sent', shutdown: 'pending', transcript: 'not_started' });
   const native = open(settings.agyExecutable, conversation.cwd, app);
   const waitForExit = trackRuntime(native.child, store, run.id, token);
+  let closeAttempted = false;
+  let sessionClosed = false;
+  const closeSession = async () => {
+    if (closeAttempted || !sessionId || native.connection.signal.aborted) return;
+    closeAttempted = true;
+    try {
+      await native.agent.request(methods.agent.session.close, { sessionId }, {
+        cancellationSignal: AbortSignal.timeout(3000), stopWaitingOnCancel: true,
+      });
+      sessionClosed = true;
+    } catch { /* Close and verify the owned process below. */ }
+  };
   let cancelTimer: ReturnType<typeof setTimeout> | undefined;
   const cancel = () => {
     if (!active || !sessionId) return;
@@ -163,6 +181,9 @@ export async function runAntigravity(settings: Config, store: Store, run: Run, c
     const meta = record(capabilities?._meta?.antigravity);
     if (record(meta.systemPrompt).append !== true) {
       throw new BridgeError('unsupported_runtime', 'Antigravity ACP cannot apply Bridge’s workspace instructions. Update the CLI.');
+    }
+    if (!capabilities?.sessionCapabilities?.close) {
+      throw new BridgeError('unsupported_runtime', 'Antigravity ACP does not advertise verified session closure. Update the CLI.');
     }
     const payload = {
       cwd: conversation.cwd, mcpServers: [],
@@ -191,6 +212,7 @@ export async function runAntigravity(settings: Config, store: Store, run: Run, c
       (run.effort !== NATIVE_DEFAULT && effort !== run.effort) || agySelect(options, 'mode')?.currentValue !== mode) {
       throw new BridgeError('configuration_changed', 'Antigravity did not confirm the requested model, effort and mode. No prompt was sent.');
     }
+    const checkOutcome = watchAntigravityOutcome(settings.agyGeminiDir, sessionId);
     if (abort.signal.aborted || store.getRun(run.id).cancelRequested || !store.heartbeat(run.id, token)) {
       throw new BridgeError('cancelled', 'Run stopped before sending its Antigravity prompt.');
     }
@@ -204,11 +226,17 @@ export async function runAntigravity(settings: Config, store: Store, run: Run, c
     flush();
     if (abort.signal.reason instanceof BridgeError) throw abort.signal.reason;
     if (callbackError) throw callbackError;
-    const reason = outcome.stopReason;
-    const success = !cancelledApproval && reason === 'end_turn' && Boolean(answerText.trim() || toolCompleted);
-    const cancelled = reason === 'cancelled' || (!success && store.getRun(run.id).cancelRequested);
-    const errorCode = success ? null : cancelled ? 'cancelled' : reason === 'max_turn_requests' ? 'error_max_turns' : 'runtime_error';
     settled = true;
+    await closeSession(); // Let agy finish persisting this turn before inspecting it.
+    const reason = outcome.stopReason;
+    const providerError = reason === 'end_turn' ? checkOutcome() : reason === 'refusal' ? 'allowance_exhausted' : null;
+    if (reason === 'end_turn' && providerError === undefined && !store.getRun(run.id).cancelRequested) {
+      throw new BridgeError('unknown_outcome', 'Antigravity ended the turn without a verifiable native result.', answerText || undefined);
+    }
+    verifiedOutcome = providerError !== undefined;
+    const success = providerError === null && !cancelledApproval && reason === 'end_turn' && Boolean(answerText.trim() || toolCompleted);
+    const cancelled = reason === 'cancelled' || (!success && store.getRun(run.id).cancelRequested);
+    const errorCode = success ? null : cancelled ? 'cancelled' : providerError ?? (reason === 'max_turn_requests' ? 'error_max_turns' : 'runtime_error');
     const promptUsage = record(record(outcome).usage);
     const tokens = { input: count(promptUsage.inputTokens), output: count(promptUsage.outputTokens),
       cacheRead: count(promptUsage.cachedReadTokens), cacheWrite: count(promptUsage.cachedWriteTokens),
@@ -236,20 +264,12 @@ export async function runAntigravity(settings: Config, store: Store, run: Run, c
     active = false;
     clearTimeout(cancelTimer);
     abort.signal.removeEventListener('abort', cancel);
-    let sessionClosed = false;
-    if (sessionId && (!dispatched || settled) && !native.connection.signal.aborted) {
-      try {
-        await native.agent.request(methods.agent.session.close, { sessionId }, {
-          cancellationSignal: AbortSignal.timeout(3000), stopWaitingOnCancel: true,
-        });
-        sessionClosed = true;
-      } catch { /* Close and verify the owned process below. */ }
-    }
+    if (!dispatched || settled) await closeSession();
     const closed = await native.close();
     await pending;
     const exited = await waitForExit();
     saveDiagnostics(store, run.id, token, { shutdown: closed && exited ? 'clean' : 'unverified',
-      transcript: settled && sessionClosed && exited ? 'runtime_reported' : dispatched ? 'unverified' : 'not_started' });
+      transcript: verifiedOutcome && sessionClosed && exited ? 'runtime_reported' : dispatched ? 'unverified' : 'not_started' });
     if (settled && (!closed || !exited || !sessionClosed)) {
       throw new BridgeError('unknown_outcome', 'Antigravity returned a result, but Bridge could not verify session closure.', answerText || undefined);
     }

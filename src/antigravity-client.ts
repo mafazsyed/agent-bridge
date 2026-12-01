@@ -6,25 +6,38 @@ import { client, methods, ndJsonStream, PROTOCOL_VERSION, RequestError, type Cli
 import type { Config } from './config.js';
 import { BridgeError } from './types.js';
 
+export function agyProviderError(text: string): BridgeError | undefined {
+  if (/QUOTA_EXHAUSTED|quota (?:exhausted|reached)|usage limit|allowance/i.test(text)) {
+    return new BridgeError('allowance_exhausted', 'Antigravity reported a usage limit.');
+  }
+  if (/RATE_LIMIT_EXCEEDED|rate.limit|RESOURCE_EXHAUSTED|\b429\b/i.test(text)) {
+    return new BridgeError('rate_limited', 'Antigravity rate limited this turn.');
+  }
+  if (/UNAUTHENTICATED|authentication required|\b401\b/i.test(text)) {
+    return new BridgeError('auth_required', 'Sign in with agy acp --login, then try again.');
+  }
+  if (/\b(?:502|503|504)\b|overloaded|bad gateway|unavailable/i.test(text)) {
+    return new BridgeError('capacity', 'Antigravity reported a temporary service failure.');
+  }
+}
+
 export function agyError(error: unknown): BridgeError {
   if (error instanceof BridgeError) return error;
   if (error instanceof RequestError) {
-    const msg = error.message;
-    if (error.code === -32000 || /unauthenticated|authentication required|401/i.test(msg)) {
+    if (error.code === -32000) {
       return new BridgeError('auth_required', 'Sign in with agy acp --login, then try again.');
     }
-    if (/quota|allowance|resource.exhausted|usage limit/i.test(msg)) return new BridgeError('allowance_exhausted', 'Antigravity reported a usage limit.');
-    if (/rate.limit|429/i.test(msg)) return new BridgeError('rate_limited', 'Antigravity rate limited this turn.');
-    if (/overloaded|unavailable|503/i.test(msg)) return new BridgeError('capacity', 'Antigravity reported a temporary service failure.');
     if (error.code === -32002) return new BridgeError('session_not_found', 'The Antigravity session is unavailable. Check the native profile and session before continuing.');
     if (error.code === -32601) return new BridgeError('unsupported_option', 'This Antigravity release does not support the requested ACP operation.');
-    return new BridgeError('antigravity_rpc', `Antigravity rejected the ACP operation (RPC ${error.code}).`);
+    return agyProviderError(error.message) ?? new BridgeError('antigravity_rpc', `Antigravity rejected the ACP operation (RPC ${error.code}).`);
   }
   return new BridgeError('antigravity_transport', 'The Antigravity ACP connection did not complete.');
 }
 
-export function agyArguments(settings: Pick<Config, 'agyGeminiDir'>): string[] {
-  return ['acp', '--stdio', '--sandbox', ...(settings.agyGeminiDir ? ['--gemini-dir', settings.agyGeminiDir] : [])];
+export function agyArguments(settings: Pick<Config, 'agyGeminiDir' | 'isolateNativeConfig'>): string[] {
+  return ['acp', '--stdio', '--sandbox',
+    ...(settings.agyGeminiDir ? ['--gemini-dir', settings.agyGeminiDir] : []),
+    ...(settings.isolateNativeConfig ? ['--include-default-customizations=false'] : [])];
 }
 
 export class AntigravityClient {
@@ -69,7 +82,7 @@ export class AntigravityClient {
       clientInfo: { name: 'agent-bridge', title: 'Agent Bridge', version: '0.1.0' },
       clientCapabilities,
     }, { cancellationSignal: signal, stopWaitingOnCancel: true });
-    const version = /^(\d+)\.(\d+)\.(\d+)/.exec(init.agentInfo?.version ?? '');
+    const version = /^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)/.exec(init.agentInfo?.version?.trim() ?? '');
     if (init.protocolVersion !== PROTOCOL_VERSION || !version ||
       Number(version[1]) < 1 || (Number(version[1]) === 1 && (Number(version[2]) < 5 ||
         (Number(version[2]) === 5 && Number(version[3]) < 1)))) {

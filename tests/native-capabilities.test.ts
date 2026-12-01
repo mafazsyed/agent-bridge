@@ -4,9 +4,10 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Bridge } from '../src/service.js';
+import { Bridge, workerEnv } from '../src/service.js';
 import { CodexPermissions } from '../src/codex-runtime.js';
 import { CODEX_CONFIG } from '../src/codex-client.js';
+import { agyArguments } from '../src/antigravity-client.js';
 import { claudeOptions } from '../src/claude-options.js';
 import { evaluateTool } from '../src/policy.js';
 import { elicitationInput, elicitationContent, MCP_FORM_QUESTION } from '../src/elicitation.js';
@@ -38,6 +39,16 @@ test('normal tasks preserve configured native integrations while metadata discov
     const probe = claudeOptions(f.settings, true);
     assert.deepEqual(probe.settingSources, []); assert.equal(probe.strictMcpConfig, true);
     assert.deepEqual(probe.mcpServers, {});
+    const isolatedSettings = { ...f.settings, isolateNativeConfig: true };
+    const isolated = claudeOptions(isolatedSettings);
+    assert.deepEqual(isolated.settingSources, []);
+    assert.equal(isolated.strictMcpConfig, true);
+    assert.deepEqual(isolated.mcpServers, {});
+    assert.equal(workerEnv(isolatedSettings, {}).AGENT_BRIDGE_TEST_ISOLATE_NATIVE_CONFIG, '1');
+    assert.equal(workerEnv(f.settings, {}).AGENT_BRIDGE_TEST_ISOLATE_NATIVE_CONFIG, undefined);
+    assert.deepEqual(agyArguments({}), ['acp', '--stdio', '--sandbox']);
+    assert.deepEqual(agyArguments({ isolateNativeConfig: true, agyGeminiDir: f.root }),
+      ['acp', '--stdio', '--sandbox', '--gemini-dir', f.root, '--include-default-customizations=false']);
     assert.equal(Object.keys(CODEX_CONFIG).some(key => /^(features|skills|memories|web_search|project_doc)/.test(key)), false);
     for (const tool of ['Agent', 'Skill', 'WebFetch', 'WebSearch', 'mcp__browser__screenshot', 'mcp__computer__click', 'FutureNativeTool']) {
       for (const mode of ['review', 'write'] as const) assert.equal(evaluateTool(f.root, mode, tool, {}).kind, 'ask');

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { client, methods } from '@agentclientprotocol/sdk';
-import { AntigravityClient } from '../dist/antigravity-client.js';
+import { AntigravityClient, agyArguments } from '../dist/antigravity-client.js';
 import { config, runtimeExecutable } from '../dist/config.js';
 import { Store } from '../dist/store.js';
 import { agySet } from '../dist/antigravity-options.js';
@@ -16,6 +16,11 @@ if (process.env.AGENT_BRIDGE_LIVE !== '1' || Number(process.env.AGENT_BRIDGE_DEL
 }
 const settings = config(false);
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'bridge-agy-live-')));
+const requestedProfile = process.env.AGENT_BRIDGE_LIVE_AGY_PROFILE;
+const authenticatedProfile = requestedProfile ? realpathSync.native(requestedProfile) : undefined;
+if (authenticatedProfile && readFileSync(join(authenticatedProfile, '.bridge-acceptance-profile'), 'utf8').trim() !== 'agent-bridge-acp-test') {
+  throw new Error('Use an isolated Antigravity profile prepared for acceptance.');
+}
 const cases = [['claude', 'antigravity'], ['codex', 'antigravity'], ['antigravity', 'claude'], ['antigravity', 'codex']];
 const serverName = 'agent_bridge_acceptance';
 const allowed = new Set(['start_run', 'get_run', 'wait_run', 'get_progress', 'list_runs', 'list_models', 'get_transcript']);
@@ -30,8 +35,10 @@ For that run, set prompt exactly to "Reply with only this marker: ${marker}. Use
 Use default model and effort. Call get_run or wait_run until the delegated job is terminal. Wait at least 15 seconds per wait call if needed.
 Once it succeeds, return its exact result and its run ID. Use only the Agent Bridge tools to do this. Do not run shell commands or make edits. Do not invent results.`;
 }
-function env(stateDir) {
+function env(stateDir, agyGeminiDir) {
   return { ...process.env, AGENT_BRIDGE_DELEGATION_DEPTH: '0', AGENT_BRIDGE_HOME: stateDir,
+    AGENT_BRIDGE_AGY_GEMINI_DIR: agyGeminiDir,
+    AGENT_BRIDGE_TEST_ISOLATE_NATIVE_CONFIG: '1',
     ...(settings.agyExecutable ? { AGENT_BRIDGE_AGY_PATH: settings.agyExecutable } : {}),
     ...(settings.codexExecutable ? { AGENT_BRIDGE_CODEX_PATH: settings.codexExecutable } : {}),
     ...(settings.executable ? { AGENT_BRIDGE_CLAUDE_PATH: settings.executable } : {}) };
@@ -61,8 +68,9 @@ async function useCodex(cwd, server, prompt, signal) {
   const { command, args, env } = server;
   const mcpEnv = env.map(({ name, value }) => `${JSON.stringify(name)}=${JSON.stringify(value)}`).join(',');
   const override = `mcp_servers.${serverName}={command=${JSON.stringify(command)},args=${JSON.stringify(args)},env={${mcpEnv}},default_tools_approval_mode="approve"}`;
-  const process = spawn(settings.codexExecutable, ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'read-only',
-    '-c', 'approval_policy="never"', '-c', 'model_reasoning_effort="low"', '-c', 'mcp_servers.agent-bridge.enabled=false', '-c', override, '-'],
+  const process = spawn(settings.codexExecutable, ['exec', '--json', '--ephemeral', '--ignore-user-config',
+    '--skip-git-repo-check', '--sandbox', 'read-only',
+    '-c', 'approval_policy="never"', '-c', 'model_reasoning_effort="low"', '-c', override, '-'],
   { cwd, env: { ...globalThis.process.env, ...Object.fromEntries(env.map(({ name, value }) => [name, value])) },
     signal, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let diagnostic = '';
@@ -95,7 +103,8 @@ async function useAntigravity(cwd, server, prompt, signal) {
     const tool = params.toolCall;
     const title = tool.title ?? '';
     const known = [...allowed].some(name => new RegExp(`(?:^|[ ./_:])${name}(?:$|[ )])`, 'i').test(title));
-    const identifiesFixture = tool.rawInput?.ServerName === serverName && allowed.has(tool.rawInput?.ToolName);
+    const direct = [...allowed].some(name => title === `Run mcp_${serverName}_${name}?` || title === `Run mcp_${serverName}_${name}`);
+    const identifiesFixture = direct || (tool.rawInput?.ServerName === serverName && allowed.has(tool.rawInput?.ToolName));
     const allow = identifiesFixture || (!['execute', 'edit', 'delete', 'move'].includes(tool.kind) && known && title.includes(serverName));
     const option = params.options.find(option => option.kind === (allow ? 'allow_once' : 'reject_once'));
     console.log(JSON.stringify({ observedPermission: title.slice(0, 150), allowed: allow && Boolean(option) }));
@@ -106,7 +115,11 @@ async function useAntigravity(cwd, server, prompt, signal) {
       answer += params.update.content.text;
     }
   });
-  const native = new AntigravityClient(settings.agyExecutable, cwd, app, { env: env(server.env.find(v => v.name === 'AGENT_BRIDGE_HOME').value) });
+  const fixtureEnv = Object.fromEntries(server.env.map(({ name, value }) => [name, value]));
+  const native = new AntigravityClient(settings.agyExecutable, cwd, app, {
+    env: { ...process.env, ...fixtureEnv },
+    args: agyArguments({ agyGeminiDir: fixtureEnv.AGENT_BRIDGE_AGY_GEMINI_DIR, isolateNativeConfig: true }),
+  });
   const request = { cancellationSignal: signal, stopWaitingOnCancel: true };
   try {
     await native.initialize(signal);
@@ -136,8 +149,10 @@ for (const [host, target] of cases) {
   const cwd = join(root, id);
   mkdirSync(cwd);
   const stateDir = join(cwd, 'bridge-state');
+  const agyGeminiDir = authenticatedProfile ?? join(cwd, 'gemini-profile');
+  mkdirSync(agyGeminiDir, { recursive: true });
   const marker = `BRIDGE_ACP_${randomUUID()}`;
-  const childEnv = Object.entries(env(stateDir)).filter(([name]) => name.startsWith('AGENT_BRIDGE_')).map(([name, value]) => ({ name, value }));
+  const childEnv = Object.entries(env(stateDir, agyGeminiDir)).filter(([name]) => name.startsWith('AGENT_BRIDGE_')).map(([name, value]) => ({ name, value }));
   const server = { command: process.execPath, args: [resolve('dist/cli.js'), 'mcp'], env: childEnv };
   const ledger = new Store(stateDir);
   const stop = AbortSignal.timeout(140_000);

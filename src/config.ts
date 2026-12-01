@@ -4,7 +4,16 @@ import { existsSync, statSync } from 'node:fs';
 import { BridgeError, type Runtime } from './types.js';
 
 export type ConcurrencyLimit = number | 'unlimited';
-export interface Config { stateDir: string; executable: string; codexExecutable?: string; agyExecutable?: string; agyGeminiDir?: string; maxActive: ConcurrencyLimit; staleMs: number }
+export interface Config {
+  stateDir: string;
+  executable: string;
+  codexExecutable?: string;
+  agyExecutable?: string;
+  agyGeminiDir?: string;
+  isolateNativeConfig?: boolean;
+  maxActive: ConcurrencyLimit;
+  staleMs: number;
+}
 
 export function parseConcurrency(raw = 'unlimited'): ConcurrencyLimit {
   raw = raw.trim().toLowerCase();
@@ -79,6 +88,8 @@ export function config(requireRuntime: boolean | Runtime = true): Config {
   return {
     stateDir: resolve(process.env.AGENT_BRIDGE_HOME ?? join(homedir(), '.agent-bridge')), executable: executable ?? '',
     ...(codexExecutable ? { codexExecutable } : {}), ...(agyExecutable ? { agyExecutable } : {}),
-    ...(agyDir ? { agyGeminiDir: resolve(agyDir) } : {}), maxActive, staleMs: 120_000,
+    ...(agyDir ? { agyGeminiDir: resolve(agyDir) } : {}),
+    isolateNativeConfig: process.env.AGENT_BRIDGE_TEST_ISOLATE_NATIVE_CONFIG === '1',
+    maxActive, staleMs: 120_000,
   };
 }

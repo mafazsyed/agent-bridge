@@ -6,7 +6,7 @@ import type { Config } from './config.js';
 export function claudeOptions(settings: Config, discovery = false): Pick<Options, 'pathToClaudeCodeExecutable' | 'settingSources' | 'mcpServers' | 'strictMcpConfig' | 'extraArgs' | 'env'> {
   return {
     pathToClaudeCodeExecutable: settings.executable,
-    ...(discovery ? {
+    ...(discovery || settings.isolateNativeConfig ? {
       settingSources: [], mcpServers: {}, strictMcpConfig: true,
       extraArgs: { 'no-chrome': null, 'disable-slash-commands': null },
     } : { settingSources: ['user', 'project', 'local'] }),

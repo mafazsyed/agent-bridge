@@ -55,6 +55,7 @@ export function workerEnv(settings: Config, base: NodeJS.ProcessEnv = process.en
     ...(settings.codexExecutable ? { AGENT_BRIDGE_CODEX_PATH: settings.codexExecutable } : {}),
     ...(settings.agyExecutable ? { AGENT_BRIDGE_AGY_PATH: settings.agyExecutable } : {}),
     ...(settings.agyGeminiDir ? { AGENT_BRIDGE_AGY_GEMINI_DIR: settings.agyGeminiDir } : {}),
+    ...(settings.isolateNativeConfig ? { AGENT_BRIDGE_TEST_ISOLATE_NATIVE_CONFIG: '1' } : {}),
     AGENT_BRIDGE_MAX_ACTIVE: String(settings.maxActive),
     // start() refuses nested delegation, so a launched worker is always the first level; its runtime children inherit this.
     AGENT_BRIDGE_DELEGATION_DEPTH: '1',

@@ -37,9 +37,9 @@ export class CodexClient {
     } catch { /* Already gone, or native sandbox owns cleanup of its commands. */ }
   };
 
-  constructor(executable: string, cwd: string, options: { args?: string[]; requestTimeoutMs?: number } = {}) {
+  constructor(executable: string, cwd: string, options: { args?: string[]; config?: Record<string, unknown>; requestTimeoutMs?: number } = {}) {
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
-    const args = options.args ?? ['app-server', '--stdio', ...Object.entries(CODEX_CONFIG).flatMap(([key, value]) => ['-c', `${key}=${JSON.stringify(value)}`])];
+    const args = options.args ?? ['app-server', '--stdio', ...Object.entries({ ...CODEX_CONFIG, ...options.config }).flatMap(([key, value]) => ['-c', `${key}=${JSON.stringify(value)}`])];
     this.failure = new Promise<never>((_, reject) => { this.rejectFailure = reject; });
     void this.failure.catch(() => {});
     // The native instruction reader relaunches argv[0] inside its sandbox.
@@ -128,4 +128,19 @@ export class CodexClient {
     await Promise.race([this.exited, new Promise(resolve => setTimeout(resolve, 1000))]);
     process.off('exit', this.killOnExit);
   }
+}
+
+/** Test-only child overrides. Leave the native auth and ordinary profile untouched. */
+export async function isolatedCodexClient(executable: string, cwd: string) {
+  const probe = new CodexClient(executable, cwd);
+  try {
+    await probe.initialize();
+    const { config } = await probe.request('config/read', { cwd, includeLayers: false });
+    const overrides: Record<string, unknown> = { 'features.plugins': false, 'features.apps': false };
+    for (const name of Object.keys(config?.mcp_servers ?? {})) {
+      if (!/^[\w-]+$/.test(name)) throw new BridgeError('invalid_config', 'Cannot isolate a Codex MCP server with an unsupported name.');
+      overrides[`mcp_servers.${name}.enabled`] = false;
+    }
+    return new CodexClient(executable, cwd, { config: overrides });
+  } finally { await probe.close(); }
 }

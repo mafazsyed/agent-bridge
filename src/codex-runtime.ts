@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { BridgeError, type AdditionalFolder, type Conversation, type Run } from './types.js';
 import type { Config } from './config.js';
 import type { Store } from './store.js';
-import { CodexClient, CodexRpcError, CODEX_CONFIG } from './codex-client.js';
+import { CodexClient, CodexRpcError, CODEX_CONFIG, isolatedCodexClient } from './codex-client.js';
 import { codexModels } from './codex-models.js';
 import { isDeepStrictEqual } from 'node:util';
 import { codexPermissionOptions, type CodexPermissionOptions } from './permission-options.js';
@@ -133,7 +133,8 @@ export class CodexPermissions {
 }
 
 export async function runCodex(settings: Config, store: Store, run: Run, conversation: Conversation, token: string,
-  abort: AbortController, open = (executable: string, cwd: string) => new CodexClient(executable, cwd)): Promise<RuntimeResult> {
+  abort: AbortController, open = (executable: string, cwd: string) => settings.isolateNativeConfig ?
+    isolatedCodexClient(executable, cwd) : new CodexClient(executable, cwd)): Promise<RuntimeResult> {
   if (!settings.codexExecutable) throw new BridgeError('cli_missing', 'Codex executable is missing. Set AGENT_BRIDGE_CODEX_PATH.');
   assertAdditionalFolders(conversation);
   const selected = codexPermissionOptions(conversation.mode, run.permissions, conversation.additionalFolders);
@@ -141,7 +142,7 @@ export async function runCodex(settings: Config, store: Store, run: Run, convers
   validateWorkerScope(conversation.scope ?? 'workspace', 'codex', conversation.mode, run.permissions);
   const fork = !conversation.sessionInitialized ? conversation.fork : null;
   saveDiagnostics(store, run.id, token, { dispatch: 'not_sent', shutdown: 'pending', transcript: 'not_started' });
-  const client = open(settings.codexExecutable, conversation.cwd);
+  const client = await open(settings.codexExecutable, conversation.cwd);
   const waitForExit = client.child ? trackRuntime(client.child, store, run.id, token) : undefined;
   let threadId: string | null = conversation.nativeId ?? null;
   let turnId: string | null = null; let dispatched = false; let finished = false;
@@ -204,6 +205,10 @@ export async function runCodex(settings: Config, store: Store, run: Run, convers
     const account = await client.request('account/read', { refreshToken: false });
     if (account.requiresOpenaiAuth === true && !account.account) throw new BridgeError('auth_required', 'Codex is signed out. Run codex login on this machine.');
     const configResponse = await client.request('config/read', { cwd: conversation.cwd, includeLayers: false });
+    if (settings.isolateNativeConfig && Object.values(configResponse.config?.mcp_servers ?? {}).some(server =>
+      (server as { enabled?: boolean }).enabled !== false)) {
+      throw new BridgeError('invalid_config', 'Codex left a native MCP server enabled in the isolated test. No thread or prompt was sent.');
+    }
     const catalogue = await codexModels(client);
     const modelName = run.model === 'default' ? (conversation.model !== 'default' ? conversation.model : configResponse.config?.model ?? catalogue.find(m => m.isDefault)?.model) : run.model;
     const model = catalogue.find(m => m.model === modelName || m.id === modelName);

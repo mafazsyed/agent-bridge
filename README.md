@@ -170,7 +170,7 @@ The adapter preserves the installed Codex runtime’s configured MCP servers, ap
 
 ### Antigravity
 
-Install Google's Antigravity CLI (1.5.1 or newer) and sign in with `agy acp --login`. For a CLI outside the host's `PATH`, set `AGENT_BRIDGE_AGY_PATH` to the installed native executable. These commands check discovery without an inference prompt:
+Install Google's Antigravity CLI (1.5.1 or newer with ACP v1 session closure) and sign in with `agy acp --login`. For a CLI outside the host's `PATH`, set `AGENT_BRIDGE_AGY_PATH` to the installed native executable. These commands check discovery without an inference prompt:
 
 ```sh
 node dist/cli.js doctor antigravity
@@ -191,6 +191,8 @@ Then ask Antigravity to call `start_run` for Claude or Codex and wait for the re
 Reviews use native Plan mode, with edits and command approvals refused by Bridge. Plan is a native permissions mode. The terminal sandbox does not provide a read-only filesystem boundary for the Antigravity process and its external tools. Write runs use the usual isolated Git worktree and default to Antigravity's `default` mode. Select supported native modes explicitly with `permissions: {"runtime":"antigravity","mode":"…"}`; the available choices depend on the installed CLI and account. Bridge forwards one-time approvals and fixed-choice questions, and keeps the process running until the native result settles or the deadline is reached.
 
 Bridge captures reported turn usage and context occupancy. Native account limits, active steering, forks, per-folder grants and host scope are currently unavailable for Antigravity. Existing Claude and Codex conversations remain usable after the schema 10 migration. Back up your Bridge ledger before updating if you want to return to an earlier version.
+
+The host sees the action details, including any proposed diff, before approving. Bridge checks the saved native turn after closing the session. If Antigravity reports completion and Bridge cannot verify it in the session record, the run is marked uncertain and can be inspected before resuming.
 
 ## Permissions
 
