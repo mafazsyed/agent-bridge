@@ -265,3 +265,9 @@ The full Mac suite passed 278 tests. The 46 focused ACP, native-capability and l
 To repeat live acceptance after building, set `AGENT_BRIDGE_LIVE=1` and run `node scripts/live-antigravity.mjs`. Pass a direction such as `antigravity-to-codex` to run a single case. The harness uses temporary Bridge ledgers and isolates native MCP configuration for those cases. It uses existing native sign-in where the OS keyring makes it available.
 
 If a temporary Antigravity profile needs its own login, create an empty test directory with a file named `.bridge-acceptance-profile` containing `agent-bridge-acp-test`. Run `agy acp --gemini-dir <test-directory> --login` and set `AGENT_BRIDGE_LIVE_AGY_PROFILE` to the directory's absolute path for the four directions. Use `node scripts/live-antigravity-workspace.mjs` for the native configured tool, worktree and cancellation checks. Both scripts consume real model usage.
+
+## Codex per-turn speed
+
+On macOS, Codex CLI 0.167.0 listed Standard, Fast and Ultrafast for GPT-6.2 Sol through Bridge's stdio MCP server. Three short Sol turns requested the three tiers in one conversation with Low reasoning effort. Each returned the exact requested reply and the delegated process exited. These checks verify catalogue discovery and run completion. The Bridge receipt records the requested tier.
+
+The stdio fixtures verify the exact `serviceTierForTurn` field, independence from reasoning effort, optional speed on forks and follow-ups, rejection before dispatch on unsupported CLIs and models, and preservation across a ledger reopen following schema 10 migration.

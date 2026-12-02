@@ -9,6 +9,10 @@ const notify = (method, params) => send({ method, params });
 const reply = (m, result) => send({ id: m.id, result });
 const ask = (method, params) => new Promise(resolve => { const id = ++next; requests.set(id, resolve); send({ id, method, params }); });
 const model = { id: 'native-model', model: 'native-model', displayName: 'Fixture', description: 'Fixture', isDefault: true, defaultReasoningEffort: 'high', supportedReasoningEfforts: [{ reasoningEffort: 'high', description: 'High' }, { reasoningEffort: 'low', description: 'Low' }] };
+if (scenario.startsWith('speed-')) model.serviceTiers = [
+  { id: 'priority', name: 'Fast', description: 'Faster generation' },
+  { id: 'ultrafast', name: 'Ultrafast', description: 'Fastest generation' },
+];
 const complete = (status = 'completed') => {
   notify('item/completed', { threadId, turnId, item: { id: 'answer', type: 'agentMessage', phase: 'final_answer', text: 'native result' } });
   notify('turn/completed', { threadId, turn: { id: turnId, status, items: [] } });

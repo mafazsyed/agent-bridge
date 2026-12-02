@@ -10,16 +10,21 @@ import { CodexClient } from '../src/codex-client.js';
 import { codexModels } from '../src/codex-models.js';
 import { runCodex } from '../src/codex-runtime.js';
 import { discoverAccountLimits } from '../src/limits.js';
+import type { StartInput } from '../src/types.js';
 const fixture = fileURLToPath(new URL('./fixtures/codex-app-server.mjs', import.meta.url));
-function setup(scenario: string, mode: 'review' | 'write' = 'review') {
+function setup(scenario: string, mode: 'review' | 'write' = 'review', overrides: Partial<StartInput> = {}) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'bridge-codex-'))); const record = join(root, 'rpc.jsonl');
   const settings = { stateDir: join(root, 'state'), executable: '', codexExecutable: process.execPath, maxActive: 1, staleMs: 120_000 };
   const bridge = new Bridge(settings, () => {});
-  const start = bridge.start({ runtime: 'codex', requestKey: scenario, prompt: 'Fixture', cwd: root });
+  const start = bridge.start({ runtime: 'codex', requestKey: scenario, prompt: 'Fixture', cwd: root, ...overrides });
   bridge.store.attachWorker(start.run.id, 'fixture', process.pid); bridge.store.claimRun(start.run.id, 'fixture');
   const run = bridge.store.getRun(start.run.id), conversation = { ...start.conversation, mode };
   const abort = new AbortController();
-  const open = () => new CodexClient(process.execPath, root, { args: [fixture, scenario, record], requestTimeoutMs: 2000 });
+  const open = () => {
+    const client = new CodexClient(process.execPath, root, { args: [fixture, scenario, record], requestTimeoutMs: 2000 });
+    if (scenario.startsWith('speed-')) client.supportsServiceTierForTurn = async () => scenario !== 'speed-legacy';
+    return client;
+  };
   const events = () => existsSync(record) ? readFileSync(record, 'utf8').trim().split('\n').filter(Boolean).map(s => JSON.parse(s)) : [];
   return { root, bridge, run, conversation, settings, abort, open, events, clean: () => { bridge.close(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } };
 }
@@ -27,6 +32,56 @@ test('Codex discovery reads all native model pages without creating a thread', a
   const f = setup('discovery'); const client = f.open();
   try { await client.initialize(); assert.equal((await codexModels(client))[0]?.model, 'native-model'); await client.close(); assert.equal(f.events().filter(e => e.method?.startsWith('thread/') || e.method?.startsWith('turn/')).length, 0); }
   finally { await client.close(); f.clean(); }
+});
+
+for (const serviceTier of ['default', 'priority', 'ultrafast']) test(`Codex sends ${serviceTier} only on the delegated turn alongside reasoning effort`, async () => {
+  const f = setup('speed-selection', 'review', { serviceTier, effort: 'low' });
+  try {
+    assert.equal(f.bridge.get(f.run.id).run.serviceTier, serviceTier);
+    const result = await runCodex(f.settings, f.bridge.store, f.run, f.conversation, 'fixture', f.abort, f.open);
+    assert.equal(result.success, true);
+    const start = f.events().find(e => e.method === 'thread/start');
+    assert.equal('serviceTier' in start.params, false);
+    assert.equal('service_tier' in start.params.config, false);
+    const turn = f.events().find(e => e.method === 'turn/start');
+    assert.equal(turn.params.serviceTierForTurn, serviceTier);
+    assert.equal(turn.params.effort, 'low');
+    assert.equal('serviceTier' in turn.params, false);
+  } finally { f.clean(); }
+});
+
+test('Codex speed selection is per run on follow-ups and forks', async () => {
+  const f = setup('speed-selection', 'review', { serviceTier: 'ultrafast' });
+  try {
+    const run = (r: typeof f.run, c: typeof f.conversation) =>
+      runCodex(f.settings, f.bridge.store, r, c, 'fixture', f.abort, f.open);
+    assert.equal((await run(f.run, f.conversation)).success, true);
+    f.bridge.store.finishRun(f.run.id, 'fixture', 'succeeded', 'native result');
+    const next = f.bridge.start({ requestKey: 'follow-up', conversationId: f.conversation.id, prompt: 'Follow-up' });
+    assert.equal(next.run.serviceTier, null);
+    f.bridge.store.attachWorker(next.run.id, 'fixture', process.pid);
+    f.bridge.store.claimRun(next.run.id, 'fixture');
+    assert.equal((await run(f.bridge.store.getRun(next.run.id), next.conversation)).success, true);
+    f.bridge.store.finishRun(next.run.id, 'fixture', 'succeeded', 'native result');
+    const fork = f.bridge.fork({ requestKey: 'fork', sourceConversationId: f.conversation.id, prompt: 'Fork', serviceTier: 'priority' });
+    f.bridge.store.attachWorker(fork.run.id, 'fixture', process.pid);
+    f.bridge.store.claimRun(fork.run.id, 'fixture');
+    assert.equal((await run(f.bridge.store.getRun(fork.run.id), fork.conversation)).success, true);
+    assert.deepEqual(f.events().filter(e => e.method === 'turn/start').map(e => e.params.serviceTierForTurn), ['ultrafast', undefined, 'priority']);
+    assert.ok(f.events().some(e => e.method === 'thread/resume'));
+    assert.ok(f.events().some(e => e.method === 'thread/fork'));
+  } finally { f.clean(); }
+});
+
+for (const [scenario, serviceTier, code] of [
+  ['speed-selection', 'unavailable', 'service_tier_unavailable'],
+  ['speed-legacy', 'priority', 'service_tier_unsupported'],
+] as const) test(`Codex rejects ${code} before opening a thread or sending a prompt`, async () => {
+  const f = setup(scenario, 'review', { serviceTier });
+  try {
+    await assert.rejects(runCodex(f.settings, f.bridge.store, f.run, f.conversation, 'fixture', f.abort, f.open), { code });
+    assert.equal(f.events().some(e => /^(thread|turn)\//.test(e.method ?? '')), false);
+  } finally { f.clean(); }
 });
 test('native runtime launches the canonical executable behind an installation symlink', { skip: process.platform === 'win32' }, async () => {
   const f = setup('canonical-executable'); const link = join(f.root, 'codex-link');

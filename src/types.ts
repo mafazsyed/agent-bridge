@@ -12,6 +12,7 @@ export const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 export const isClaudeEffort = (effort: string): effort is ClaudeEffort => (CLAUDE_EFFORTS as readonly string[]).includes(effort);
 // Claude levels are a fixed enum; Codex levels come from the native model catalogue.
 export type Effort = string;
+export const SERVICE_TIER_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 // Codex model/effort placeholder meaning "the native default"; replaced by the actual value once a session binds.
 export const NATIVE_DEFAULT = 'default';
 // Permission tools answered with { [exact question text]: answer }.
@@ -41,6 +42,7 @@ export interface Conversation {
   createdAt: number;
 }
 export interface Run {
+  serviceTier?: string | null;
   steeringOpen?: boolean;
   diagnostics?: RunDiagnostics | null;
   checkpoint?: WorkspaceCheckpoint | null;
@@ -91,6 +93,7 @@ export interface Permission {
   answers: Record<string, string> | null;
 }
 export interface StartInput {
+  serviceTier?: string;
   additionalFolders?: AdditionalFolder[];
   scope?: WorkerScope;
   permissions?: RuntimePermissions | null;
@@ -108,6 +111,7 @@ export interface StartInput {
   acknowledgeUncertain?: boolean;
 }
 export interface ForkInput {
+  serviceTier?: string;
   sourceConversationId: string;
   requestKey: string;
   prompt: string;

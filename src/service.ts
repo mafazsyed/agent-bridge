@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { captureWorkspace } from './checkpoint.js';
 import { recovery, summarizeEvents } from './progress.js';
 import { Store, type CreateRunInput } from './store.js';
-import { BridgeError, CLAUDE_EFFORTS, NATIVE_DEFAULT, RUNTIMES, TERMINAL, isClaudeEffort, type Conversation, type Run, type Runtime, type StartInput, type ForkInput, type SteeringRequest } from './types.js';
+import { BridgeError, CLAUDE_EFFORTS, NATIVE_DEFAULT, RUNTIMES, SERVICE_TIER_ID, TERMINAL, isClaudeEffort, type Conversation, type Run, type Runtime, type StartInput, type ForkInput, type SteeringRequest } from './types.js';
 import { runtimeExecutable, runtimeSetup, type Config } from './config.js';
 import { resolveBase, forkBase } from './git.js';
 import { workerAlive } from './process-identity.js';
@@ -28,10 +28,13 @@ export const startSchema = z.object({
   permissions: runtimePermissionsSchema.nullable().optional(),
   scope: z.enum(['workspace', 'host']).optional(),
   additionalFolders: additionalFoldersSchema.optional(),
+  serviceTier: z.string().regex(SERVICE_TIER_ID).optional().describe(
+    'Codex only. For this turn, use a serviceTiers[].id from list_models for the selected model. Omit to inherit native speed. Faster tiers can use more allowance or credits.',
+  ),
 }).strict();
 export const steerSchema = startSchema.pick({ requestKey: true, prompt: true }).extend({ runId: z.string().uuid() }).strict();
 export const forkSchema = startSchema.pick({
-  requestKey: true, prompt: true, model: true, effort: true, permissions: true, timeoutSeconds: true, maxTurns: true,
+  requestKey: true, prompt: true, model: true, effort: true, permissions: true, timeoutSeconds: true, maxTurns: true, serviceTier: true,
 }).extend({ sourceConversationId: z.string().uuid() }).strict();
 export const handoffSchema = z.object({
   runId: z.string().uuid(), summary: z.string().min(1).max(4000),
@@ -39,6 +42,11 @@ export const handoffSchema = z.object({
   checks: z.array(z.object({ description: z.string().min(1).max(1000), result: z.enum(['passed', 'failed', 'not_run', 'unknown']), evidenceSeq: z.number().int().positive().optional() }).strict()).max(30).default([]),
 }).strict();
 const DEFAULT_MAX_TURNS = 30;
+function validateServiceTier(runtime: Runtime, serviceTier: string | undefined) {
+  if (serviceTier !== undefined && runtime !== 'codex') {
+    throw new BridgeError('unsupported_option', 'serviceTier is available for Codex only.');
+  }
+}
 // A delegated runtime sets this for its children, so a delegated agent cannot fan out further delegations.
 export function delegationDepth(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.AGENT_BRIDGE_DELEGATION_DEPTH?.trim();
@@ -88,6 +96,7 @@ export class Bridge {
       throw new BridgeError('immutable_conversation', `A follow-up continues its saved ${saved.runtime} conversation. Omit runtime or start a new conversation.`);
     }
     const runtime = saved?.runtime ?? input.runtime ?? 'claude';
+    validateServiceTier(runtime, input.serviceTier);
     const scope = saved?.scope ?? input.scope ?? 'workspace';
     if (saved && input.scope !== undefined && input.scope !== (saved.scope ?? 'workspace')) {
       throw new BridgeError('immutable_conversation', 'Scope is fixed when a conversation starts. Start a new conversation to change scope.');
@@ -137,7 +146,7 @@ export class Bridge {
     return this.submit({
       conversation, requestKey: input.requestKey, fingerprint, prompt: input.prompt,
       model: input.model ?? conversation.model, effort: input.effort ?? conversation.effort,
-      permissions,
+      permissions, serviceTier: input.serviceTier,
       timeoutMs: (input.timeoutSeconds ?? 1800) * 1000, maxTurns: input.maxTurns ?? DEFAULT_MAX_TURNS,
       acknowledgeUncertain: input.acknowledgeUncertain,
     });
@@ -154,6 +163,7 @@ export class Bridge {
       return { run: publicRun(prior), conversation: this.store.getConversation(prior.conversationId), created: false };
     }
     const { conversation: source, run: checkpoint } = this.store.forkSource(input.sourceConversationId);
+    validateServiceTier(source.runtime, input.serviceTier);
     if (source.runtime === 'antigravity') throw new BridgeError('fork_unsupported', 'Antigravity ACP session forks are not supported yet.');
     const permissions = input.permissions === undefined ? source.permissions ?? null : input.permissions;
     assertAdditionalFolders(source);
@@ -174,7 +184,7 @@ export class Bridge {
     };
     return this.submit({
       conversation, requestKey: input.requestKey, fingerprint, prompt: input.prompt,
-      model: conversation.model, effort: conversation.effort, permissions,
+      model: conversation.model, effort: conversation.effort, permissions, serviceTier: input.serviceTier,
       timeoutMs: (input.timeoutSeconds ?? 1800) * 1000, maxTurns: input.maxTurns ?? DEFAULT_MAX_TURNS,
     });
   }

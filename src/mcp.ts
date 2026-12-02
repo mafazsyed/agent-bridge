@@ -30,7 +30,7 @@ export function createMcpServer(bridge: Bridge) {
     }
   };
   server.registerTool('list_models', {
-    description: "Read the selected native runtime's current model catalogue and effort capabilities. runtime defaults to claude; use codex or antigravity for those runtimes. No inference prompt or saved run is created. Use value in start_run; missing capability fields mean unknown. Metadata does not guarantee account access or remaining quota. No persistent cache.",
+    description: "Read the selected native runtime's current model catalogue and effort capabilities. Codex also lists per-model serviceTiers for start_run and fork_conversation when the CLI supports a per-turn speed override. runtime defaults to claude; use codex or antigravity for those runtimes. No inference prompt or saved run is created. Use value in start_run; missing capability fields mean unknown. Metadata does not guarantee account access or remaining quota. No persistent cache.",
     inputSchema: { runtime: z.enum(RUNTIMES).optional() }, annotations: { readOnlyHint: true, openWorldHint: true },
   }, args => answer(() => modelProviders[args.runtime ?? 'claude']()));
   server.registerTool('list_permission_modes', {

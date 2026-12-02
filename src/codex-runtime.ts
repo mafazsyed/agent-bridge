@@ -213,6 +213,15 @@ export async function runCodex(settings: Config, store: Store, run: Run, convers
     const modelName = run.model === 'default' ? (conversation.model !== 'default' ? conversation.model : configResponse.config?.model ?? catalogue.find(m => m.isDefault)?.model) : run.model;
     const model = catalogue.find(m => m.model === modelName || m.id === modelName);
     if (!model) throw new BridgeError('model_unavailable', 'The requested/configured Codex model is not in its current catalogue. Use list_models with runtime=codex.');
+    const serviceTier = run.serviceTier ?? undefined;
+    if (serviceTier !== undefined) {
+      if (!model.serviceTiers.some(tier => tier.id === serviceTier)) {
+        throw new BridgeError('service_tier_unavailable', 'The selected Codex model does not offer that speed. Refresh list_models with runtime=codex. No prompt was sent.');
+      }
+      if (!await client.supportsServiceTierForTurn()) {
+        throw new BridgeError('service_tier_unsupported', 'This Codex CLI does not confirm per-turn speed support. Update it or omit serviceTier. No prompt was sent.');
+      }
+    }
     const configuredEffort = configResponse.config?.model_reasoning_effort;
     const effort = run.effort === 'default' ? (conversation.effort !== 'default' ? conversation.effort : run.model === 'default' && model.supportedReasoningEfforts.some(e => e.reasoningEffort === configuredEffort) ? configuredEffort : model.defaultReasoningEffort) : run.effort;
     if (!model.supportedReasoningEfforts.some(e => e.reasoningEffort === effort)) throw new BridgeError('invalid_effort', 'This Codex model does not report support for the requested effort. Use list_models.');
@@ -258,11 +267,13 @@ export async function runCodex(settings: Config, store: Store, run: Run, convers
     if (response.model !== model.model || response.reasoningEffort !== effort) throw new BridgeError('configuration_changed', 'Codex did not apply the selected model and effort. No prompt was sent.');
     store.bindNativeSession(run.id, token, threadId!, response.model, response.reasoningEffort);
     store.appendEvent(run.id, 'started', { runtime: 'codex', model: response.model, effortRequested: run.effort, effortApplied: effort, effortReported: true, sessionId: threadId, scope: conversation.scope ?? 'workspace', additionalFolders: conversation.additionalFolders ?? [], permissionsRequested: run.permissions ?? null, sandbox: response.sandbox, approvalPolicy: response.approvalPolicy, approvalsReviewer: response.approvalsReviewer,
-      ...(fork ? { forkTurnPinned: Boolean(fork.turnId) } : {}) });
+      ...(fork ? { forkTurnPinned: Boolean(fork.turnId) } : {}),
+      ...(serviceTier === undefined ? {} : { serviceTierRequested: serviceTier }) });
     if (abort.signal.aborted || store.getRun(run.id).cancelRequested || !store.heartbeat(run.id, token)) throw new BridgeError('cancelled', 'Run stopped before dispatch.');
     saveDiagnostics(store, run.id, token, { dispatch: 'sent', transcript: 'unverified' });
     dispatched = true; // From here an unacknowledged write may have reached the model. Never retry it.
     const started = await client.request('turn/start', { threadId, model: model.model, effort, approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer,
+      ...(serviceTier === undefined ? {} : { serviceTierForTurn: serviceTier }),
       ...(folderProfile ? { permissions: folderProfile.id } : { sandboxPolicy: response.sandbox }), input: [{ type: 'text', text: run.prompt, text_elements: [] }] });
     if (typeof started.turn?.id !== 'string' || (turnId && turnId !== started.turn.id)) throw new BridgeError('session_identity_changed', 'Codex returned a different turn identity.');
     turnId = started.turn.id;

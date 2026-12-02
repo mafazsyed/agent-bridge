@@ -1,6 +1,4 @@
 import { query, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +6,7 @@ import type { Config } from './config.js';
 import { BridgeError, type Runtime } from './types.js';
 import { discoverAntigravityPermissions } from './antigravity-options.js';
 import { claudeOptions } from './claude-options.js';
-import { CodexClient, CodexRpcError } from './codex-client.js';
+import { CodexClient, CodexRpcError, generateCodexSchema } from './codex-client.js';
 import { CLAUDE_PERMISSION_MODES, CODEX_APPROVAL_POLICIES, CODEX_REVIEWERS, CODEX_SANDBOXES } from './permission-options.js';
 
 const descriptions = {
@@ -85,7 +83,7 @@ export function codexPermissionCatalogue(schema: any, requirements: any) {
 }
 export async function discoverCodexPermissions(settings: Config, { timeoutMs = 20_000,
   open = (exe: string, cwd: string) => new CodexClient(exe, cwd),
-  generate = async (exe: string, cwd: string) => { await promisify(execFile)(exe, ['app-server', 'generate-json-schema', '--out', cwd, '--experimental'], { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true }); },
+  generate = (exe: string, cwd: string) => generateCodexSchema(exe, cwd, timeoutMs),
 } = {}) {
   if (!settings.codexExecutable) throw new BridgeError('cli_missing', 'Install Codex before listing its permissions.');
   const cwd = await mkdtemp(join(tmpdir(), 'bridge-codex-permissions-'));

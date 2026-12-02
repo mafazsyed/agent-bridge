@@ -13,6 +13,7 @@ import { additionalFoldersSchema } from './folder-access.js';
 import type { SteerInput, SteeringRequest } from './types.js';
 
 export interface CreateRunInput {
+  serviceTier?: string;
   permissions?: RuntimePermissions | null;
   conversation: Conversation;
   requestKey: string;
@@ -30,7 +31,7 @@ type Param = string | number | null;
 
 const ACTIVE = `status IN ('queued', 'running', 'needs_input')`;
 
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 const RUNTIME_COLUMN = `runtime TEXT NOT NULL DEFAULT 'claude' CHECK (runtime IN ('claude', 'codex', 'antigravity'))`;
 
 // Private columns: ord gives deterministic insertion order, ack_unknown_through is the highest unknown
@@ -137,6 +138,7 @@ const toConversation = (r: Row): Conversation => ({
 });
 
 const toRun = (r: Row): Run => ({
+  serviceTier: r.service_tier as string | null,
   steeringOpen: r.steering_open === 1,
   diagnostics: r.diagnostics_json == null ? null : JSON.parse(r.diagnostics_json as string),
   checkpoint: r.checkpoint_json == null ? null : JSON.parse(r.checkpoint_json as string),
@@ -221,6 +223,7 @@ export class Store {
     if (!columns.some(c => c.name === 'worker_identity')) this.db.exec('ALTER TABLE runs ADD COLUMN worker_identity TEXT');
     if (!columns.some(c => c.name === 'permissions_json')) this.db.exec('ALTER TABLE runs ADD COLUMN permissions_json TEXT');
     if (!columns.some(c => c.name === 'usage_json')) this.db.exec('ALTER TABLE runs ADD COLUMN usage_json TEXT');
+    if (!columns.some(c => c.name === 'service_tier')) this.db.exec('ALTER TABLE runs ADD COLUMN service_tier TEXT');
     if (!columns.some(c => c.name === 'steering_open')) this.db.exec('ALTER TABLE runs ADD COLUMN steering_open INTEGER NOT NULL DEFAULT 0');
     for (const name of ['diagnostics_json', 'checkpoint_json', 'handoff_json']) {
       if (!columns.some(c => c.name === name)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${name} TEXT`);
@@ -320,10 +323,10 @@ export class Store {
       const id = randomUUID();
       this.run(
         `INSERT INTO runs (id, conversation_id, request_key, fingerprint, prompt, model, effort, status, timeout_ms, max_turns,
-           created_at, updated_at, ack_unknown_through, permissions_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)`,
+           created_at, updated_at, ack_unknown_through, permissions_json, service_tier)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
         id, c.id, input.requestKey, input.fingerprint, input.prompt, input.model, input.effort, input.timeoutMs, input.maxTurns,
-        now, now, ackThrough, input.permissions ? JSON.stringify(input.permissions) : null,
+        now, now, ackThrough, input.permissions ? JSON.stringify(input.permissions) : null, input.serviceTier ?? null,
       );
       return { run: this.getRun(id), conversation: this.getConversation(c.id), created: true };
     });

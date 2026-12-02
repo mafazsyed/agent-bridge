@@ -68,33 +68,44 @@ test('a hard owner exit kills its detached Codex process tree', async () => {
 });
 
 
-test('Codex discovery refreshes all pages and automatically exposes new model IDs and native effort levels', async () => {
+test('Codex discovery refreshes all pages and automatically exposes new model IDs, efforts and speed tiers', async () => {
   const root = mkdtempSync(join(tmpdir(), 'bridge-catalogue-refresh-'));
   const record = join(root, 'rpc.jsonl'), catalogFile = record + '.models.json';
   const settings = { stateDir: 'unused', executable: '', codexExecutable: process.execPath, maxActive: 1, staleMs: 120_000 };
   const clients: CodexClient[] = [], directories: string[] = [];
-  const model = (id: string, efforts: string[]) => ({ id, model: id, displayName: id, description: 'Runtime metadata', isDefault: false,
-    defaultReasoningEffort: efforts[0], supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort, description: reasoningEffort })) });
+  const model = (id: string, efforts: string[], tiers: string[] = []) => ({ id, model: id, displayName: id, description: 'Runtime metadata', isDefault: false,
+    defaultReasoningEffort: efforts[0], supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort, description: reasoningEffort })),
+    serviceTiers: tiers.map(tier => ({ id: tier, name: tier, description: 'Native speed' })) });
+  let supportsServiceTier = true;
   const probe = () => discoverCodexModels(settings, { open: (exe, cwd) => {
     directories.push(cwd);
-    const client = new CodexClient(exe, cwd, { args: [fixture, 'catalogue-refresh', record] }); clients.push(client); return client;
+    const client = new CodexClient(exe, cwd, { args: [fixture, 'catalogue-refresh', record] });
+    client.supportsServiceTierForTurn = async () => supportsServiceTier;
+    clients.push(client);
+    return client;
   } });
   try {
     writeFileSync(catalogFile, JSON.stringify([model('gpt-6.1-sol', ['low', 'high'])]));
     assert.deepEqual((await probe()).models.map(m => m.value), ['gpt-6.1-sol']);
-    writeFileSync(catalogFile, JSON.stringify([model('gpt-6.2-sol', ['low', 'high', 'ultra']), model('gpt-6.2-astra', ['medium', 'max'])]));
+    writeFileSync(catalogFile, JSON.stringify([model('gpt-6.2-sol', ['low', 'high', 'ultra'], ['priority', 'ultrafast']), model('gpt-6.2-astra', ['medium', 'max'], ['priority'])]));
     const updated = await probe();
     assert.deepEqual(updated.models.map(m => m.value), ['gpt-6.2-sol', 'gpt-6.2-astra']);
     assert.deepEqual(updated.models.map(m => m.supportedEffortLevels), [['low', 'high', 'ultra'], ['medium', 'max']]);
+    assert.deepEqual(updated.models.map(m => m.serviceTiers.map(tier => tier.id)), [['default', 'priority', 'ultrafast'], ['default', 'priority']]);
     // No release-specific model or effort allowlist: future runtime metadata also passes through.
-    writeFileSync(catalogFile, JSON.stringify([model('future-runtime-model', ['new-runtime-effort'])]));
+    writeFileSync(catalogFile, JSON.stringify([model('future-runtime-model', ['new-runtime-effort'], ['native-new-tier'])]));
     const future = await probe();
     assert.equal(future.models[0]!.value, 'future-runtime-model');
     assert.equal(future.models[0]!.defaultEffort, 'new-runtime-effort');
+    assert.deepEqual(future.models[0]!.serviceTiers.map(tier => tier.id), ['default', 'native-new-tier']);
+    supportsServiceTier = false;
+    const legacy = await probe();
+    assert.equal(legacy.supportsServiceTierForTurn, false);
+    assert.deepEqual(legacy.models[0]!.serviceTiers, []);
     assert.deepEqual(future.models[0]!.supportedEffortLevels, ['new-runtime-effort']);
     const messages = readFileSync(record, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    assert.equal(messages.filter(m => m.method === 'initialize').length, 3);
-    assert.deepEqual(messages.filter(m => m.method === 'model/list').map(m => m.params.cursor), [null, null, '1', null]);
+    assert.equal(messages.filter(m => m.method === 'initialize').length, 4);
+    assert.deepEqual(messages.filter(m => m.method === 'model/list').map(m => m.params.cursor), [null, null, '1', null, null]);
     assert.equal(messages.some(m => /^(turn|thread|account)\//.test(m.method)), false, 'Discovery sends no prompts, creates no history and reads no account details');
     assert.ok(directories.every(dir => !existsSync(dir)), 'Each neutral discovery directory is cleaned up');
   } finally { await Promise.all(clients.map(client => client.close())); rmSync(root, { recursive: true, force: true }); }

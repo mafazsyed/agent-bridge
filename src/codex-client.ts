@@ -1,6 +1,10 @@
 import { spawn, execFile, execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { BridgeError } from './types.js';
 import { realpathSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 
 export type RpcMessage = { id?: string | number; method?: string; params?: any; result?: any; error?: { code: number; message: string } };
 export class CodexRpcError extends BridgeError {
@@ -13,6 +17,11 @@ export const CODEX_CONFIG = {
   'sandbox_workspace_write.exclude_slash_tmp': true,
   'sandbox_workspace_write.writable_roots': [],
 };
+
+export async function generateCodexSchema(executable: string, cwd: string, timeout: number) {
+  await promisify(execFile)(executable, ['app-server', 'generate-json-schema', '--out', cwd, '--experimental'],
+    { cwd, timeout, maxBuffer: 1024 * 1024, windowsHide: true });
+}
 
 /** One owned native app-server, JSONL on stdio. No shell or remote daemon. */
 export class CodexClient {
@@ -59,6 +68,20 @@ export class CodexClient {
     this.child.on('close', () => this.fail(new BridgeError('codex_transport', 'Codex exited before the protocol completed.')));
   }
   private readonly requestTimeoutMs: number;
+
+  async supportsServiceTierForTurn(): Promise<boolean> {
+    const cwd = await mkdtemp(join(tmpdir(), 'bridge-codex-tier-'));
+    try {
+      await generateCodexSchema(this.child.spawnfile, cwd, 5000);
+      const schema = JSON.parse(await readFile(join(cwd, 'v2', 'TurnStartParams.json'), 'utf8'));
+      return Object.hasOwn(schema.properties ?? {}, 'serviceTierForTurn');
+    } catch {
+      // An older JSON-RPC server can silently ignore unrecognized request fields.
+      return false;
+    } finally {
+      await rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {});
+    }
+  }
 
   request(method: string, params: unknown, timeoutMs = this.requestTimeoutMs): Promise<any> {
     if (this.failed || this.closing) return Promise.reject(this.failed ?? new BridgeError('codex_closed', 'Codex is closing.'));

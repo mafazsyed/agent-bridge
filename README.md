@@ -153,9 +153,11 @@ node dist/cli.js doctor codex
 node dist/cli.js models codex
 ```
 
-Copy `skills/codex-delegation` into your Claude skills directory if you want its workflow instructions. Restart the host after registering or upgrading the server. The first upgraded process migrates the ledger to schema 3; older binaries refuse that newer ledger. Keep a backup before downgrading.
+Copy `skills/codex-delegation` into your Claude skills directory if you want its workflow instructions. Restart the host after registering or upgrading the server. The first upgraded process migrates the ledger to schema 11. Keep a backup if you may need to reopen it with an older Bridge release.
 
 Ask Claude to call `list_models({"runtime":"codex"})`, then `start_run` with `"runtime":"codex"`, `cwd`, `requestKey` and `prompt`. Omitted model and effort use Codex's configured defaults (or its native catalogue default); the first start saves the actual selection. Explicit choices must exist in Codex's current catalogue. No model ID or effort list is hard-coded. Follow-ups use `conversationId` and cannot switch runtimes. Per-run model/effort overrides do not change the saved conversation selection.
+
+For speed, pass an optional `serviceTier` to `start_run` or `fork_conversation`. Choose the selected model's `serviceTiers[].id` from `list_models`. Codex uses `default` for Standard, `priority` for Fast, and `ultrafast` for Ultrafast when those choices are available. Speed is independent of reasoning effort. The choice applies only to the turn that requests it. Omit it to use the native thread's speed. Faster tiers can consume more allowance or credits. Bridge checks the installed CLI and model before sending an explicit speed request.
 
 The catalogue is queried again on each completed `list_models` request, including all native result pages. New model IDs and effort levels appear as soon as the selected Codex runtime reports them; Agent Bridge has no release-specific model list. If a new model is missing, run `node dist/cli.js doctor codex` to check the actual executable and version, update that CLI using its installation method, then call `list_models` again. A newer desktop app can coexist with an older CLI earlier on `PATH`. `AGENT_BRIDGE_CODEX_PATH` explicitly selects the runtime for both discovery and delegation. No automatic CLI installation or account switching occurs.
 

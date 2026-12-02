@@ -126,7 +126,7 @@ test('a version 1 ledger migrates in place, keeps Claude identity and accepts ex
 
   const db = new DatabaseSync(join(dir, 'bridge.sqlite'));
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 10);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 11);
     assert.match(String(db.prepare(`SELECT sql FROM sqlite_master WHERE name = 'conversations_native'`).get()?.sql), /UNIQUE INDEX .*\(runtime, native_id\)/);
     assert.throws(() => db.prepare(`UPDATE conversations SET runtime = 'other'`).run(), /CHECK constraint/);
   } finally { db.close(); }
@@ -169,6 +169,36 @@ test('requests without runtime keep their version 1 fingerprint, Claude defaults
     const restated = bridge.start({ requestKey: randomUUID(), prompt: 'Continue', conversationId: first.conversation.id, runtime: 'claude' });
     assert.deepEqual([restated.created, restated.conversation.id], [true, first.conversation.id]);
   } finally { bridge.close(); }
+});
+
+test('v10 ledgers keep old runs and persist a Codex speed selection across a reopen', () => {
+  const root = tempRoot();
+  const dir = join(root, 'state');
+  const settings = settingsFor(dir, { codexExecutable: 'codex-fixture', agyExecutable: 'agy-fixture' });
+  const plain = { runtime: 'codex' as const, requestKey: 'legacy-codex', prompt: 'Old run', cwd: root };
+  const before = new Bridge(settings, () => {});
+  const original = before.start(plain);
+  before.close();
+  const db = new DatabaseSync(join(dir, 'bridge.sqlite'));
+  db.exec('ALTER TABLE runs DROP COLUMN service_tier; PRAGMA user_version = 10');
+  db.close();
+
+  const request = { ...plain, requestKey: 'with-speed', serviceTier: 'ultrafast' };
+  const bridge = new Bridge(settings, () => {});
+  try {
+    assert.equal(bridge.start(plain).run.id, original.run.id);
+    assert.equal(bridge.get(original.run.id).run.serviceTier, null);
+    for (const runtime of ['claude', 'antigravity'] as const) {
+      assert.throws(() => bridge.start({ ...request, runtime }), code('unsupported_option'));
+    }
+    assert.equal(bridge.start(request).created, true);
+  } finally { bridge.close(); }
+  const reopened = new Bridge(settings, () => {});
+  try {
+    assert.equal(reopened.start(request).created, false);
+    assert.equal(reopened.start(request).run.serviceTier, 'ultrafast');
+    assert.throws(() => reopened.start({ ...request, serviceTier: 'priority' }), code('idempotency_conflict'));
+  } finally { reopened.close(); }
 });
 
 test('a Codex-only service starts Codex conversations with native defaults and refuses unsupported options', () => {
