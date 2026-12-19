@@ -237,7 +237,7 @@ export async function runCodex(settings: Config, store: Store, run: Run, convers
     if (fork) store.checkForkLease(run.id, token);
     let response;
     try {
-      if (conversation.fork) {
+      if (conversation.fork || conversation.nativeRevision) {
         // An externally assigned goal can spawn its own turns after our prompt,
         // or resume itself while history is being opened. Bridge owns one turn.
         const goal = await client.request('thread/goal/get', { threadId: fork?.nativeId ?? threadId });
@@ -252,6 +252,7 @@ export async function runCodex(settings: Config, store: Store, run: Run, convers
       if (fork && error instanceof CodexRpcError && /(?:thread|session).*not found|not found.*(?:thread|session)/i.test(error.message)) throw new BridgeError('fork_source_missing', 'The source Codex thread is unavailable. No prompt was sent.');
       throw error;
     }
+    if (conversation.nativeRevision && response.thread?.status?.type === 'active') throw new BridgeError('native_busy', 'Codex is still working in this chat.');
     if (fork && response.thread?.id === fork.nativeId) throw new BridgeError('fork_identity_invalid', 'Codex returned the parent identity for a fork. No prompt was sent.');
     if (conversation.fork) {
       const canonical = (p: string) => process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p);

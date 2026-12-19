@@ -17,7 +17,7 @@ test('MCP advertises lifecycle tools and executes real handler/schema paths', as
   try {
     await server.connect(b); await client.connect(a);
     const tools = await client.listTools();
-    assert.deepEqual(tools.tools.map(t => t.name).sort(), ['answer_permission', 'cancel_run', 'capture_checkpoint', 'fork_conversation', 'get_account_limits', 'get_progress', 'get_run', 'get_transcript', 'list_conversations', 'list_models', 'list_permission_modes', 'list_runs', 'record_handoff', 'start_run', 'steer_run', 'wait_run']);
+    assert.deepEqual(tools.tools.map(t => t.name).sort(), ['answer_permission', 'cancel_run', 'capture_checkpoint', 'fork_conversation', 'get_account_limits', 'get_progress', 'get_run', 'get_transcript', 'list_conversations', 'list_models', 'list_permission_modes', 'list_runs', 'read_native_conversation', 'record_handoff', 'search_native_conversations', 'start_native_run', 'start_run', 'steer_run', 'wait_run']);
     const startTool = tools.tools.find(t => t.name === 'start_run')!;
     assert.deepEqual((startTool.inputSchema.properties!.scope as any).enum, ['workspace', 'host']);
     assert.match(startTool.description!, /human explicitly authorizes/);

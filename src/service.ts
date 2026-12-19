@@ -14,6 +14,7 @@ import { resolveBase, forkBase } from './git.js';
 import { workerAlive } from './process-identity.js';
 import { runtimePermissionsSchema, validatePermissions } from './permission-options.js';
 import { additionalFoldersSchema, normalizeAdditionalFolders, assertAdditionalFolders } from './folder-access.js';
+import { nativeCheckpoint, nativeDirectory, nativeTarget, readNative, readNativeSchema, searchNative, searchNativeSchema } from './native-history.js';
 import { validateWorkerScope } from './worker-scope.js';
 
 // The parsed input is the idempotency fingerprint: keep existing keys in order, append new optional keys
@@ -32,6 +33,10 @@ export const startSchema = z.object({
     'Codex only. For this turn, use a serviceTiers[].id from list_models for the selected model. Omit to inherit native speed. Faster tiers can use more allowance or credits.',
   ),
 }).strict();
+export const nativeRunSchema = startSchema.omit({ conversationId: true, baseRef: true, acknowledgeUncertain: true })
+  .extend({ ...nativeTarget.shape, action: z.enum(['resume', 'fork']),
+    allowInPlace: z.literal(true).optional().describe('Required only for write-mode resume. The human must authorize edits in the original native workspace.'),
+  }).strict();
 export const steerSchema = startSchema.pick({ requestKey: true, prompt: true }).extend({ runId: z.string().uuid() }).strict();
 export const forkSchema = startSchema.pick({
   requestKey: true, prompt: true, model: true, effort: true, permissions: true, timeoutSeconds: true, maxTurns: true, serviceTier: true,
@@ -81,11 +86,48 @@ export class Bridge {
     this.store = new Store(settings.stateDir);
   }
   close() { this.store.close(); }
+  async searchNative(raw: z.input<typeof searchNativeSchema>) {
+    requireTopLevel();
+    const result = await searchNative(this.settings, raw);
+    return { ...result, conversations: result.conversations.map(t => {
+      const linked = this.store.nativeConversation(t.runtime, t.nativeId);
+      return { ...t, conversationId: linked?.id ?? null, bridgeBusy: linked ? this.store.activeConversationRuns(linked.id, '').length > 0 : false };
+    }) };
+  }
+  async readNative(raw: z.input<typeof readNativeSchema>) {
+    requireTopLevel();
+    const input = readNativeSchema.parse(raw);
+    if (input.runtime === 'antigravity') {
+      const linked = this.store.nativeConversation(input.runtime, input.nativeId);
+      if (linked && this.store.activeConversationRuns(linked.id, '').length) throw new BridgeError('native_busy', 'Wait for Antigravity to finish before replaying this chat.');
+    }
+    return readNative(this.settings, input);
+  }
+  async startNative(raw: z.input<typeof nativeRunSchema>) {
+    requireTopLevel();
+    const input = nativeRunSchema.parse(raw);
+    const fingerprint = createHash('sha256').update(`native:${JSON.stringify(input)}`).digest('hex');
+    const prior = this.store.findByRequestKey(input.requestKey);
+    if (prior) {
+      if (prior.fingerprint !== fingerprint) throw new BridgeError('idempotency_conflict', 'This requestKey already belongs to different input.');
+      return { run: publicRun(prior), conversation: this.store.getConversation(prior.conversationId), created: false };
+    }
+    const fork = input.action === 'fork';
+    if (fork && input.runtime === 'antigravity') throw new BridgeError('fork_unsupported', 'Antigravity ACP does not support native forks.');
+    if (Boolean(input.allowInPlace) !== (!fork && input.mode === 'write')) throw new BridgeError('invalid_workspace', 'Use allowInPlace: true only for an explicitly authorized write resume in the original workspace.');
+    const linked = this.store.nativeConversation(input.runtime, input.nativeId);
+    if (linked) throw new BridgeError('already_linked', `Already linked. Use Bridge conversationId ${linked.id} with start_run or fork_conversation.`);
+    const cwd = nativeDirectory(input.cwd);
+    const revision = await nativeCheckpoint(this.settings, { runtime: input.runtime, nativeId: input.nativeId, cwd });
+    return this.startValidated({ ...input, cwd }, { fingerprint, fork, revision, id: input.nativeId });
+  }
   start(raw: StartInput) {
-    const input = startSchema.parse(raw);
+    return this.startValidated(startSchema.parse(raw));
+  }
+  private startValidated(input: StartInput, native?: { fingerprint: string; fork: boolean; revision: string; id: string }) {
     requireTopLevel();
     this.reconcile();
-    const fingerprint = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+    const fingerprint = native?.fingerprint ?? createHash('sha256').update(JSON.stringify(input)).digest('hex');
     const prior = this.store.findByRequestKey(input.requestKey);
     if (prior) {
       if (prior.fingerprint !== fingerprint) throw new BridgeError('idempotency_conflict', 'This requestKey already belongs to different input.');
@@ -130,21 +172,27 @@ export class Bridge {
       if (!isAbsolute(input.cwd)) throw new BridgeError('absolute_cwd_required', 'cwd must be an absolute path to the intended workspace.');
       const source = realpathSync.native(input.cwd);
       if (!statSync(source).isDirectory()) throw new BridgeError('invalid_workspace', 'cwd must be a directory');
-      const id = randomUUID();
+      const resume = native && !native.fork;
+      const id = resume && runtime === 'claude' ? native.id : randomUUID();
       const mode = input.mode ?? 'review';
-      if (mode === 'write' && !input.baseRef) throw new BridgeError('base_required', 'Write mode requires an explicit baseRef; uncommitted changes are not copied.');
-      const base = mode === 'write' ? resolveBase(source, input.baseRef!) : null;
+      if (mode === 'write' && !native && !input.baseRef) throw new BridgeError('base_required', 'Write mode requires an explicit baseRef; uncommitted changes are not copied.');
+      const base = mode !== 'write' || resume ? null : native ? forkBase(source) : resolveBase(source, input.baseRef!);
+      if (native && base && base.repo !== source) throw new BridgeError('invalid_workspace', 'Write forks require the native workspace to be the Git root.');
       const defaults = runtime !== 'claude' ? { model: NATIVE_DEFAULT, effort: NATIVE_DEFAULT } : { model: 'claude-opus-5-5', effort: 'high' };
       conversation = {
-        id, runtime, permissions, scope, additionalFolders: normalizeAdditionalFolders(additionalFolders, source), nativeId: null, cwd: mode === 'write' ? join(realpathSync.native(this.settings.stateDir), 'worktrees', id) : source,
+        id, runtime, permissions, scope, additionalFolders: normalizeAdditionalFolders(additionalFolders, source), nativeId: resume && runtime !== 'claude' ? native.id : null,
+        nativeRevision: resume ? native.revision : null,
+        fork: native?.fork ? { conversationId: null, runId: null, nativeId: native.id, cwd: source, nativeRevision: native.revision,
+          turnId: runtime === 'codex' ? native.revision : null } : null,
+        cwd: base ? join(realpathSync.native(this.settings.stateDir), 'worktrees', id) : source,
         sourceCwd: base?.repo ?? source, mode, model: input.model ?? defaults.model, effort: input.effort ?? defaults.effort,
-        baseCommit: base?.commit ?? null, branch: mode === 'write' ? `agent-bridge/${id}` : null,
-        sessionInitialized: false, createdAt: Date.now(),
+        baseCommit: base?.commit ?? null, branch: base ? `agent-bridge/${id}` : null,
+        sessionInitialized: Boolean(resume), createdAt: Date.now(),
       };
     }
     // Only Claude uses the maxTurns value; the other adapters use the run deadline.
     return this.submit({
-      conversation, requestKey: input.requestKey, fingerprint, prompt: input.prompt,
+      conversation, nativeStart: Boolean(native), requestKey: input.requestKey, fingerprint, prompt: input.prompt,
       model: input.model ?? conversation.model, effort: input.effort ?? conversation.effort,
       permissions, serviceTier: input.serviceTier,
       timeoutMs: (input.timeoutSeconds ?? 1800) * 1000, maxTurns: input.maxTurns ?? DEFAULT_MAX_TURNS,
@@ -174,8 +222,9 @@ export class Bridge {
     if (source.runtime === 'codex' && input.maxTurns !== undefined) throw new BridgeError('unsupported_option', 'maxTurns is not supported for Codex; use timeoutSeconds.');
     const id = randomUUID();
     const base = source.mode === 'write' ? forkBase(source.cwd, undefined, source.branch) : null;
+    if (base && base.repo !== source.cwd) throw new BridgeError('invalid_workspace', 'Write forks require a Git root.');
     const conversation: Conversation = {
-      ...source, id, nativeId: null, sessionInitialized: false, createdAt: Date.now(),
+      ...source, id, nativeRevision: null, nativeId: null, sessionInitialized: false, createdAt: Date.now(),
       fork: { conversationId: source.id, runId: checkpoint.id, nativeId: source.nativeId ?? source.id, cwd: source.cwd, branch: source.branch,
         sourceBaseCommit: source.fork?.sourceBaseCommit ?? source.baseCommit, turnId: this.store.nativeTurnId(checkpoint.id) },
       permissions, model: input.model ?? source.model, effort: input.effort ?? source.effort,

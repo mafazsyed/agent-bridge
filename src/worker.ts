@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { verifyNativeHistory } from './native-history.js';
 import { config } from './config.js';
 import { Store } from './store.js';
 import { BridgeError, TERMINAL } from './types.js';
@@ -71,6 +72,7 @@ async function main() {
       if (conversation.mode === 'write') conversation = store.recordForkSnapshot(runId, token, await snapshotFork(conversation, abort.signal));
     }
     await prepareWorktree(conversation, abort.signal);
+    await verifyNativeHistory(settings, store, conversation, runId);
     if (abort.signal.aborted || store.getRun(runId).cancelRequested) throw new BridgeError('cancelled', 'Run stopped during workspace preparation.');
     runtimeStarted = true;
     const result = conversation.runtime === 'antigravity' ? await runAntigravity(settings, store, run, conversation, token, abort)

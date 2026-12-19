@@ -85,6 +85,10 @@ export async function snapshotFork(conversation: Conversation, signal?: AbortSig
 }
 export async function prepareWorktree(conversation: Conversation, signal?: AbortSignal): Promise<void> {
   if (conversation.mode !== 'write') return;
+  if (conversation.nativeRevision && !conversation.fork && !conversation.branch && conversation.sourceCwd === conversation.cwd) {
+    if (realpathSync.native(conversation.cwd) !== conversation.cwd) throw new BridgeError('workspace_conflict', 'Native workspace changed.');
+    return; // Explicit in-place resume. Never checkout, reset or create files here.
+  }
   if (!conversation.branch || !conversation.baseCommit) throw new BridgeError('invalid_workspace', 'Missing worktree metadata');
   const receipt = `${conversation.cwd}.ready.json`;
   const expected = JSON.stringify({ id: conversation.id, branch: conversation.branch, baseCommit: conversation.baseCommit,

@@ -23,8 +23,10 @@ export interface Conversation {
   additionalFolders?: AdditionalFolder[];
   // Immutable authorization scope; older conversations default to workspace.
   scope?: WorkerScope;
-  // Immutable source checkpoint. Native history is copied, not the Bridge approval ledger.
-  fork?: { conversationId: string; runId: string; nativeId: string; cwd: string; branch?: string | null; sourceBaseCommit?: string | null; turnId?: string | null; snapshotTree?: string | null } | null;
+  // A direct native resume keeps its original cwd and records the selected revision.
+  nativeRevision?: string | null;
+  // Native forks have no parent Bridge run. Only the runtime history is copied.
+  fork?: { conversationId: string | null; runId: string | null; nativeRevision?: string; nativeId: string; cwd: string; branch?: string | null; sourceBaseCommit?: string | null; turnId?: string | null; snapshotTree?: string | null } | null;
   // Null/omitted preserves the original controlled-delegation behavior.
   permissions?: RuntimePermissions | null;
   id: string;

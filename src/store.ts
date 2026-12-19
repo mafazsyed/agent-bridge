@@ -13,6 +13,7 @@ import { additionalFoldersSchema } from './folder-access.js';
 import type { SteerInput, SteeringRequest } from './types.js';
 
 export interface CreateRunInput {
+  nativeStart?: boolean;
   serviceTier?: string;
   permissions?: RuntimePermissions | null;
   conversation: Conversation;
@@ -31,7 +32,7 @@ type Param = string | number | null;
 
 const ACTIVE = `status IN ('queued', 'running', 'needs_input')`;
 
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 const RUNTIME_COLUMN = `runtime TEXT NOT NULL DEFAULT 'claude' CHECK (runtime IN ('claude', 'codex', 'antigravity'))`;
 
 // Private columns: ord gives deterministic insertion order, ack_unknown_through is the highest unknown
@@ -120,6 +121,7 @@ CREATE INDEX IF NOT EXISTS steering_run ON steering_requests(run_id, status, ord
 
 const toConversation = (r: Row): Conversation => ({
   additionalFolders: r.additional_folders_json == null ? [] : additionalFoldersSchema.parse(JSON.parse(r.additional_folders_json as string)),
+  nativeRevision: r.native_revision as string | null,
   scope: (r.scope ?? 'workspace') as Conversation['scope'],
   fork: r.fork_json == null ? null : JSON.parse(r.fork_json as string),
   permissions: r.permissions_json == null ? null : runtimePermissionsSchema.parse(JSON.parse(r.permissions_json as string)),
@@ -258,6 +260,7 @@ export class Store {
       }
       if (this.one('PRAGMA foreign_key_check')) throw new BridgeError('invalid_ledger', 'Agent Bridge migration detected a missing ledger reference.');
     }
+    if (!this.all('PRAGMA table_info(conversations)').some(c => c.name === 'native_revision')) this.db.exec('ALTER TABLE conversations ADD COLUMN native_revision TEXT');
     this.db.exec("CREATE INDEX IF NOT EXISTS conversations_fork_source ON conversations(json_extract(fork_json, '$.conversationId'))");
     this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS conversations_native ON conversations(runtime, native_id)');
     this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
@@ -291,6 +294,16 @@ export class Store {
         return { run, conversation: this.getConversation(run.conversationId), created: false };
       }
       const c = input.conversation;
+      // Serialize first attachment across MCP hosts in the same transaction as insertion.
+      if (input.nativeStart) {
+        const nativeId = c.fork?.nativeId ?? c.nativeId ?? c.id;
+        const linked = this.nativeConversation(c.runtime, nativeId);
+        if (linked) throw new BridgeError('already_linked', `Already linked. Use Bridge conversationId ${linked.id} with start_run or fork_conversation.`);
+        if (this.one('SELECT 1 FROM conversations WHERE id = ?', c.id)) throw new BridgeError('session_identity_changed', 'Conversation ID collision.');
+        if (this.one(`SELECT 1 FROM conversations c JOIN runs r ON r.conversation_id = c.id
+          WHERE c.runtime = ? AND json_extract(c.fork_json, '$.nativeId') = ? AND c.session_initialized = 0 AND r.${ACTIVE}`, c.runtime, nativeId))
+          throw new BridgeError('fork_in_progress', 'Wait until the native history has been copied.');
+      }
       let ackThrough: number | null = null;
       if (this.one('SELECT 1 FROM conversations WHERE id = ?', c.id)) {
         const saved = this.getConversation(c.id);
@@ -315,9 +328,9 @@ export class Store {
       } else {
         if (c.fork) this.assertForkCheckpoint(c);
         this.run(
-          `INSERT INTO conversations (id, runtime, native_id, cwd, source_cwd, mode, model, effort, base_commit, branch, session_initialized, created_at, permissions_json, fork_json, scope, additional_folders_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          c.id, c.runtime, c.nativeId, c.cwd, c.sourceCwd, c.mode, c.model, c.effort, c.baseCommit, c.branch, c.sessionInitialized ? 1 : 0, c.createdAt, c.permissions ? JSON.stringify(c.permissions) : null, c.fork ? JSON.stringify(c.fork) : null, c.scope ?? 'workspace', JSON.stringify(c.additionalFolders ?? []),
+          `INSERT INTO conversations (id, runtime, native_id, cwd, source_cwd, mode, model, effort, base_commit, branch, session_initialized, created_at, permissions_json, fork_json, scope, additional_folders_json, native_revision)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          c.id, c.runtime, c.nativeId, c.cwd, c.sourceCwd, c.mode, c.model, c.effort, c.baseCommit, c.branch, c.sessionInitialized ? 1 : 0, c.createdAt, c.permissions ? JSON.stringify(c.permissions) : null, c.fork ? JSON.stringify(c.fork) : null, c.scope ?? 'workspace', JSON.stringify(c.additionalFolders ?? []), c.nativeRevision ?? null,
         );
       }
       const id = randomUUID();
@@ -330,6 +343,15 @@ export class Store {
       );
       return { run: this.getRun(id), conversation: this.getConversation(c.id), created: true };
     });
+  }
+
+  nativeConversation(runtime: Conversation['runtime'], nativeId: string): Conversation | null {
+    const row = this.one("SELECT * FROM conversations WHERE runtime = ? AND (native_id = ? OR (runtime = 'claude' AND id = ?))", runtime, nativeId, nativeId);
+    return row ? toConversation(row) : null;
+  }
+
+  firstRun(id: string) {
+    return this.one('SELECT id FROM runs WHERE conversation_id = ? ORDER BY ord LIMIT 1', id)?.id;
   }
 
   findByRequestKey(key: string): Run | null {
@@ -370,6 +392,10 @@ export class Store {
 
   private assertForkCheckpoint(child: Conversation) {
     const checkpoint = child.fork!;
+    if (checkpoint.conversationId === null) {
+      if (!checkpoint.nativeRevision || this.nativeConversation(child.runtime, checkpoint.nativeId)) throw new BridgeError('fork_source_changed', 'Native source was linked or lost its checkpoint.');
+      return;
+    }
     const source = this.forkSourceInside(checkpoint.conversationId);
     if (source.run.id !== checkpoint.runId || source.conversation.runtime !== child.runtime ||
         (source.conversation.nativeId ?? source.conversation.id) !== checkpoint.nativeId || source.conversation.cwd !== checkpoint.cwd) {

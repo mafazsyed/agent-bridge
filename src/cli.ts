@@ -21,7 +21,7 @@ async function input(): Promise<string> {
 async function main() {
   const [command, arg, extra, cursor] = process.argv.slice(2);
   if (!command || command === '--help') {
-    console.log('Agent Bridge\n  mcp                     Start stdio MCP server\n  models [claude|codex|antigravity]    List native models and effort capabilities\n  permissions [claude|codex|antigravity]  Discover native permission controls\n  limits [claude|codex|antigravity]    Read current account quota without inference\n  start                   Read start_run JSON from stdin\n  fork                    Read fork_conversation JSON from stdin\n  steer RUN_ID            Read {requestKey, prompt} JSON for live input\n  progress RUN_ID         Concise status, recovery and checkpoint\n  transcript RUN_ID [CURSOR]  Read normalized activity\n  checkpoint RUN_ID       Capture read-only Git workspace state\n  handoff RUN_ID          Read {summary, unfinishedWork, checks} JSON\n  get RUN_ID [CURSOR]      Read progress/results\n  wait RUN_ID [SECONDS] [CURSOR]  Wait for new progress (up to 50s)\n  cancel RUN_ID            Request cancellation\n  answer PERMISSION_ID    Read {decision, answers?} JSON from stdin\n  runs | conversations    List saved work\n  prune [DAYS]            Remove old task content; preserve receipts\n  doctor [claude|codex|antigravity]    Check the native CLI and state directory\n\nRequires Node 24+ and an authenticated Claude Code, Codex or Antigravity CLI. See README for permissions and recovery.');
+    console.log('Agent Bridge\n  mcp                     Start stdio MCP server\n  models [claude|codex|antigravity]    List native models and effort capabilities\n  permissions [claude|codex|antigravity]  Discover native permission controls\n  limits [claude|codex|antigravity]    Read current account quota without inference\n  native-search | native-read | native-start    Read native conversation JSON from stdin\n  start                   Read start_run JSON from stdin\n  fork                    Read fork_conversation JSON from stdin\n  steer RUN_ID            Read {requestKey, prompt} JSON for live input\n  progress RUN_ID         Concise status, recovery and checkpoint\n  transcript RUN_ID [CURSOR]  Read normalized activity\n  checkpoint RUN_ID       Capture read-only Git workspace state\n  handoff RUN_ID          Read {summary, unfinishedWork, checks} JSON\n  get RUN_ID [CURSOR]      Read progress/results\n  wait RUN_ID [SECONDS] [CURSOR]  Wait for new progress (up to 50s)\n  cancel RUN_ID            Request cancellation\n  answer PERMISSION_ID    Read {decision, answers?} JSON from stdin\n  runs | conversations    List saved work\n  prune [DAYS]            Remove old task content; preserve receipts\n  doctor [claude|codex|antigravity]    Check the native CLI and state directory\n\nRequires Node 24+ and an authenticated Claude Code, Codex or Antigravity CLI. See README for permissions and recovery.');
     return;
   }
   const settings = config(false);
@@ -52,6 +52,9 @@ async function main() {
   try {
     let result: unknown;
     switch (command) {
+      case 'native-search': result = await bridge.searchNative(JSON.parse(await input())); break;
+      case 'native-read': result = await bridge.readNative(JSON.parse(await input())); break;
+      case 'native-start': result = await bridge.startNative(JSON.parse(await input())); break;
       case 'start': result = bridge.start(JSON.parse(await input())); break;
       case 'fork': result = bridge.fork(JSON.parse(await input())); break;
       case 'steer': result = bridge.steer({ ...JSON.parse(await input()), runId: arg! }); break;

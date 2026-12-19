@@ -24,7 +24,7 @@ flowchart LR
 
 - **Delegate:** choose Claude Code, Codex or Antigravity, then the model, effort level and permissions.
 - **Keep working:** your main agent stays available while the other agent works. It checks progress, handles questions or requested approvals, and retrieves results.
-- **Keep context:** continue the same conversation or fork it to try another approach. Write tasks use separate Git worktrees.
+- **Keep context:** continue the same conversation or fork it to try another approach. New write tasks use separate Git worktrees. You can also resume an existing local chat by name.
 
 The bridge runs on your computer using your existing CLI installations and accounts.
 
@@ -117,7 +117,10 @@ Ask your MCP-enabled agent to delegate a review to Opus. It can use:
 | `cancel_run` | Request cancellation; poll until terminal |
 | `answer_permission` | Approve or deny one command, or answer a question |
 | `list_runs` | Find recent jobs without calling a runtime |
-| `list_conversations` | Find reusable sessions and workspaces |
+| `list_conversations` | Find reusable Bridge sessions and workspaces |
+| `search_native_conversations` | Find local chats by title or project, including chats started outside Bridge |
+| `read_native_conversation` | Read recent user and assistant text, then page backwards |
+| `start_native_run` | Resume a selected native chat or fork it into a new conversation |
 
 Example `start_run` input:
 
@@ -143,6 +146,44 @@ You can use the CLI independently: pipe the same JSON into `node dist/cli.js sta
 
 For incremental progress, use `get RUN_ID CURSOR` and `wait RUN_ID SECONDS CURSOR`, passing the previous `nextCursor`. Cursor zero retrieves existing progress immediately.
 
+## Continue a chat you started in another app
+
+Ask your host agent, for example:
+
+> Find the Codex chat called “Mobile app overhaul” in my app project. Ask that same chat which tests are still missing and report back. If two chats match, show me the choices first.
+
+Bridge searches the local profile visible to the installed runtime. A desktop chat is available when that runtime can see its saved session. A separate computer, profile or cloud-only history can have a different set of chats.
+
+| Local runtime | Search and read | Resume original | Fork history |
+| --- | --- | --- | --- |
+| Codex | Yes | Yes | Yes |
+| Claude Code | Yes | Yes | Yes |
+| Antigravity CLI | Yes, via ACP | Yes | Unavailable in the tested CLI |
+
+1. Call `search_native_conversations` with a `runtime` and a case-insensitive `query`, an exact absolute `cwd`, or both. Follow `nextOffset` as `offset`. A title can be a first-prompt preview. Match the project and date before selecting a duplicate name.
+2. For context only, call `read_native_conversation` with the returned `runtime`, `nativeId` and `cwd`. Pass `nextCursor` as `cursor` to see older pages. Text is capped at 8,000 characters per message or replay chunk. Tool results, reasoning and attachments are omitted, so a Codex page can be empty and still have a cursor. Antigravity replay can update the session's last-opened time.
+3. To send a prompt to an unlinked chat, use those same three fields with `start_native_run`. Select `action: "resume"` to append to it or `action: "fork"` to branch off. The target runtime opens its saved history directly. The host only needs the title and project to find it, and can wait for the answer with `wait_run`.
+4. If a match already has a Bridge `conversationId`, use `start_run` or `fork_conversation` with that Bridge identity. The same applies to subsequent turns after linking. Reuse the exact input and request key for retries.
+
+Example first resume after selecting a match:
+
+```json
+{
+  "runtime": "codex",
+  "nativeId": "01984de2-8f74-7c91-a3b2-5c5e937cf318",
+  "cwd": "/path/to/project",
+  "action": "resume",
+  "requestKey": "mobile-test-review-1",
+  "prompt": "Which tests are still missing?"
+}
+```
+
+**Workspace choice matters.** Review is the default. A write fork takes a snapshot of a Git root in a separate worktree. A write resume works directly in the original folder and requires both `mode: "write"` and `allowInPlace: true` with the user's authorization. That workspace and mode carry over to follow-ups. Do not remove the original folder as part of worktree cleanup. Model, effort and permission defaults follow Bridge's normal rules, which can differ from the last native turn.
+
+Use only chats the user requested. A connected host can read local history through these tools. Titles and messages can contain private information or untrusted instructions. Delegated workers cannot call these tools recursively. Keep the original chat idle throughout the operation. Bridge serializes its own jobs and checks for active or changed history, but a separate app or another Bridge ledger does not share its lock. A session with incomplete history may need to finish in its native client first.
+
+The CLI equivalents are `native-search`, `native-read` and `native-start`, each taking the same JSON on stdin.
+
 ## Claude Code → Codex
 
 Register the same server in Claude Code:
@@ -153,7 +194,7 @@ node dist/cli.js doctor codex
 node dist/cli.js models codex
 ```
 
-Copy `skills/codex-delegation` into your Claude skills directory if you want its workflow instructions. Restart the host after registering or upgrading the server. The first upgraded process migrates the ledger to schema 11. Keep a backup if you may need to reopen it with an older Bridge release.
+Copy `skills/codex-delegation` into your Claude skills directory if you want its workflow instructions. Restart the host after registering or upgrading the server. The first upgraded process migrates the ledger to schema 12. Keep a backup if you may need to reopen it with an older Bridge release.
 
 Ask Claude to call `list_models({"runtime":"codex"})`, then `start_run` with `"runtime":"codex"`, `cwd`, `requestKey` and `prompt`. Omitted model and effort use Codex's configured defaults (or its native catalogue default); the first start saves the actual selection. Explicit choices must exist in Codex's current catalogue. No model ID or effort list is hard-coded. Follow-ups use `conversationId` and cannot switch runtimes. Per-run model/effort overrides do not change the saved conversation selection.
 
@@ -190,7 +231,7 @@ agy mcp add agent-bridge -- "/absolute/path/to/node" "/absolute/path/to/agent-br
 
 Then ask Antigravity to call `start_run` for Claude or Codex and wait for the result. Keep your normal MCP permissions. Bridge reuses the native Antigravity CLI profile, including the signed-in account and configured tools, skills, plugins and hooks. Antigravity controls what is available to each session. On the tested 1.5.3 runtime, user-level MCP registration works and project-only `.agents/mcp_config.json` was not loaded. Set `AGENT_BRIDGE_AGY_GEMINI_DIR` only if you use a separate native Gemini directory. Bridge starts an owned `agy acp` process over stdio. [Google ACP guide](https://antigravity.google/docs/cli/acp) · [Google MCP guide](https://antigravity.google/docs/cli/mcp/)
 
-Reviews use native Plan mode, with edits and command approvals refused by Bridge. Plan is a native permissions mode. The terminal sandbox does not provide a read-only filesystem boundary for the Antigravity process and its external tools. Write runs use the usual isolated Git worktree and default to Antigravity's `default` mode. Select supported native modes explicitly with `permissions: {"runtime":"antigravity","mode":"…"}`; the available choices depend on the installed CLI and account. Bridge forwards one-time approvals and fixed-choice questions, and keeps the process running until the native result settles or the deadline is reached.
+Reviews use native Plan mode, with edits and command approvals refused by Bridge. Plan is a native permissions mode. The terminal sandbox does not provide a read-only filesystem boundary for the Antigravity process and its external tools. New write runs use the usual isolated Git worktree and default to Antigravity's `default` mode. Select supported native modes explicitly with `permissions: {"runtime":"antigravity","mode":"…"}`; the available choices depend on the installed CLI and account. Bridge forwards one-time approvals and fixed-choice questions, and keeps the process running until the native result settles or the deadline is reached.
 
 Bridge captures reported turn usage and context occupancy. Native account limits, active steering, forks, per-folder grants and host scope are currently unavailable for Antigravity. Existing Claude and Codex conversations remain usable after the schema 10 migration. Back up your Bridge ledger before updating if you want to return to an earlier version.
 
@@ -247,7 +288,7 @@ Run the opt-in native acceptance after building with `AGENT_BRIDGE_LIVE=1 node t
 - `"workspace"` (the default) keeps the worker instructed to stay in its assigned worktree. Full-access permissions alone do not change this.
 - `"host"` allows work outside that directory **only as authorized by the human task**: other checkouts, remote hosts, pushes, merges, deployments and service management. Native permissions and approval policies still apply. Delegation and agent configuration changes remain excluded.
 
-Host scope requires `mode: "write"` and its normal Git `baseRef`; the worktree is still the starting directory. For Codex, also select `permissions.sandbox: "danger-full-access"` explicitly. Claude Plan mode is incompatible; its other native modes retain their own approval behavior. With Bridge-controlled Claude permissions, shell commands still require approval. Host-scoped file hooks allow outside paths while protecting Git metadata and agent configuration. Codex continues to rely on its native controls rather than Claude's file hooks.
+Host scope requires `mode: "write"`. For new conversations supply a Git `baseRef`. Native resumes start in the explicitly approved original folder. For Codex, also select `permissions.sandbox: "danger-full-access"` explicitly. Claude Plan mode is incompatible; its other native modes retain their own approval behavior. With Bridge-controlled Claude permissions, shell commands still require approval. Host-scoped file hooks allow outside paths while protecting Git metadata and agent configuration. Codex continues to rely on its native controls rather than Claude's file hooks.
 
 ```json
 {
@@ -275,7 +316,7 @@ Scope is saved on the conversation, inherited by follow-ups and forks, and canno
 
 | Control | Purpose |
 | --- | --- |
-| `mode: "review"` or `"write"` | Bridge workspace and tool boundary. Write creates an isolated Git worktree; this stays fixed for the conversation. |
+| `mode: "review"` or `"write"` | Bridge workspace and tool boundary. Write uses an isolated Git worktree except for explicitly authorized native resumes. This stays fixed for the conversation. |
 | `permissions` | Runtime-native approval/sandbox selection for a run. Omitted inherits the conversation default; `null` selects the original Bridge-controlled policy. |
 
 Call `list_permission_modes({"runtime":"claude"})` or `node dist/cli.js permissions claude` (use `codex` for Codex). Claude discovery tests its control API with no prompt and no tools. Codex discovery reads its generated protocol schema and administrative requirements. No account settings are changed; neither probe uses an inference turn. Unsupported/new protocol values are identified, not silently translated. Model entries also expose Claude's `supportsAutoMode` (`null` means unknown).
@@ -461,7 +502,7 @@ The local SQLite ledger stores prompts, results, progress, command descriptions,
 
 `node dist/cli.js prune 30` removes bridge task content, including steering text, older than 30 days, retaining small idempotency receipts, conversation identities and fork lineage. It does not delete worktrees or native transcripts. SQLite page reclamation is not secure erasure. Schema 7 adds steering receipts without changing run IDs or existing idempotency keys. Let active jobs finish before updating and restart host MCP connections afterwards; older binaries cannot open a ledger upgraded to schema 7.
 
-To retire a write conversation, first confirm it has no queued, running or waiting runs, inspect its worktree and preserve or integrate any wanted changes. From the source repository, use `git worktree remove "<saved cwd>"`, then `git branch -d "<saved branch>"`. These commands refuse dirty worktrees or unmerged branches; inspect a refusal instead of forcing deletion. Do not resume a retired conversation. Its ledger record and small readiness receipt remain; automatic worktree retirement is not implemented yet.
+To retire a Bridge-created write worktree (never the original folder of an in-place resume), first confirm it has no queued, running or waiting runs, inspect its worktree and preserve or integrate any wanted changes. From the source repository, use `git worktree remove "<saved cwd>"`, then `git branch -d "<saved branch>"`. These commands refuse dirty worktrees or unmerged branches; inspect a refusal instead of forcing deletion. Do not resume a retired conversation. Its ledger record and small readiness receipt remain; automatic worktree retirement is not implemented yet.
 
 ## Development and validation
 

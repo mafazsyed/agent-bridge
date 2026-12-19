@@ -73,3 +73,16 @@ export function watchAntigravityOutcome(geminiDir: string | undefined, sessionId
     };
   } catch { return unavailable; }
 }
+
+// ACP session/list has no busy flag. Only accept an observed final response
+// or error, never a pending user/tool step or an unreadable trajectory.
+export function antigravityCheckpoint(geminiDir: string | undefined, sessionId: string) {
+  if (!/^[\w-]+$/.test(sessionId)) return;
+  const root = realpathSync.native(geminiDir ?? join(homedir(), '.gemini'));
+  const file = trajectoryFile(root, sessionId);
+  if (!file) return;
+  return readSteps(file.path, db => {
+    const last = db.prepare('SELECT idx, step_type FROM steps ORDER BY idx DESC LIMIT 1').get();
+    if (last && (last.step_type === 15 || last.step_type === errorStep)) return String(last.idx);
+  });
+}

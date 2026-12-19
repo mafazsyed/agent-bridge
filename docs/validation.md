@@ -271,3 +271,19 @@ If a temporary Antigravity profile needs its own login, create an empty test dir
 On macOS, Codex CLI 0.167.0 listed Standard, Fast and Ultrafast for GPT-6.2 Sol through Bridge's stdio MCP server. Three short Sol turns requested the three tiers in one conversation with Low reasoning effort. Each returned the exact requested reply and the delegated process exited. These checks verify catalogue discovery and run completion. The Bridge receipt records the requested tier.
 
 The stdio fixtures verify the exact `serviceTierForTurn` field, independence from reasoning effort, optional speed on forks and follow-ups, rejection before dispatch on unsupported CLIs and models, and preservation across a ledger reopen following schema 10 migration.
+
+## Native chat discovery and continuation
+
+The same Agent Bridge source passed typecheck and build on all three machines. The full Mac suite passed 294 tests. A broader remote run passed 155 tests on Linux and 154 on Windows with the existing executable-symlink test skipped on Windows. After adding queued-history checks, all 45 focused history, ACP, migration and MCP tests passed on both remote machines. These runs overlap.
+
+| System | Node | Codex | Claude Code | Antigravity CLI |
+| --- | --- | --- | --- | --- |
+| macOS | 26.5.0 | 0.167.0 | 2.1.322 | 1.5.21 |
+| Ubuntu | 26.14.0 | 0.163.0 | 2.1.295 | 1.5.21 |
+| Windows | 24.16.0 | 0.166.0 | 2.1.303 | 1.5.21 |
+
+On each OS the live harness seeded independent native sessions via Codex CLI, Claude Agent SDK and Antigravity ACP. A separate stdio MCP client searched by project and case-insensitive title, rejected a wrong directory, read user and assistant text, resumed by ID and verified exact recall of a random code withheld from the new prompt. It checked request replay, linked identity and duplicate attachment. Codex and Claude created separate native forks with the same recall and unchanged source messages. Antigravity correctly refused a fork. Review and write runs passed. The write pass checked workspace identity and a preserved untracked fixture in the original and fork directories. The prompts requested no tool use or file edits.
+
+A separate live Antigravity host on each OS found a named Codex session without receiving its ID, resumed that exact thread, waited for completion and returned the original marker. The delegated runtime exited. These tests used local CLI-visible sessions, temporary Bridge ledgers and disposable projects. They do not test cloud-only chats, desktop UI refresh, cross-machine history sync or an exclusive lock against independent native apps. Antigravity replay can change its last-opened timestamp.
+
+After building, set `AGENT_BRIDGE_LIVE=1` and run `node scripts/live-native-history.mjs`. Optional arguments select runtimes, for example `codex claude`. Set `AGENT_BRIDGE_LIVE_WRITE=1` for the write pass. Run `node scripts/live-antigravity.mjs antigravity-resume-codex` for the named-chat host test. The isolated Antigravity profile instructions above apply to both. These checks consume real model usage and leave the new test chats in the tested profiles.

@@ -23,7 +23,12 @@ if (authenticatedProfile && readFileSync(join(authenticatedProfile, '.bridge-acc
 }
 const cases = [['claude', 'antigravity'], ['codex', 'antigravity'], ['antigravity', 'claude'], ['antigravity', 'codex']];
 const serverName = 'agent_bridge_acceptance';
+const nativeResume = process.argv[2] === 'antigravity-resume-codex';
 const allowed = new Set(['start_run', 'get_run', 'wait_run', 'get_progress', 'list_runs', 'list_models', 'get_transcript']);
+if (nativeResume) {
+  allowed.add('search_native_conversations');
+  allowed.add('start_native_run');
+}
 function bridgeTool(name) {
   const match = /^mcp__agent_bridge_acceptance__(.+)$/.exec(name);
   return match && allowed.has(match[1]);
@@ -142,7 +147,7 @@ const hosts = { claude: useClaude, codex: useCodex, antigravity: useAntigravity 
 const evidence = [];
 process.stdout.write(`Evidence: ${root}\n`);
 for (const [host, target] of cases) {
-  const id = `${host}-to-${target}`;
+  const id = nativeResume && host === 'antigravity' && target === 'codex' ? process.argv[2] : `${host}-to-${target}`;
   if (process.argv[2] && id !== process.argv[2]) continue;
   assert.ok(runtimeExecutable(settings, host), `Missing ${host} CLI`);
   assert.ok(runtimeExecutable(settings, target), `Missing ${target} CLI`);
@@ -157,12 +162,34 @@ for (const [host, target] of cases) {
   const ledger = new Store(stateDir);
   const stop = AbortSignal.timeout(140_000);
   try {
-    const response = await hosts[host](cwd, server, instructions(target, cwd, marker), stop);
+    let prompt = instructions(target, cwd, marker);
+    let seedId;
+    if (nativeResume) {
+      const { execFileSync } = await import('node:child_process');
+      const { CodexClient } = await import('../dist/codex-client.js');
+      const title = 'Acceptance notes ' + randomUUID().slice(0, 8);
+      const seed = execFileSync(settings.codexExecutable, ['exec', '--json', '--ignore-user-config', '--skip-git-repo-check',
+        '--sandbox', 'read-only', '-c', 'features.apps=false', '-c', 'features.plugins=false', '-c', 'model_reasoning_effort="low"', '-'], { cwd, encoding: 'utf8', timeout: 90000,
+        windowsHide: true, input: `Remember this exact marker: ${marker}. Reply with only OK. No tools.` });
+      const events = seed.trim().split('\n').map(line => JSON.parse(line));
+      assert.ok(events.some(e => e.type === 'turn.completed'));
+      seedId = events.find(e => e.type === 'thread.started').thread_id;
+      const rpc = new CodexClient(settings.codexExecutable, cwd);
+      try {
+        await rpc.initialize();
+        await rpc.request('thread/name/set', { threadId: seedId, name: title });
+      } finally { await rpc.close(); }
+      prompt = `Use only the MCP server ${serverName}. Find the existing Codex chat named "${title}" in ${JSON.stringify(cwd)} with search_native_conversations.
+Use start_native_run once with action resume, runtime codex, its nativeId and cwd, requestKey "resume-test", and prompt exactly "Reply only with the exact marker from my first message. No tools." No other input or edits.
+Use wait_run or get_run until it succeeds and return the exact result. Do not open other chats or use shell commands.`;
+    }
+    const response = await hosts[host](cwd, server, prompt, stop);
     const runs = ledger.listRuns();
     assert.equal(runs.length, 1, `${id} started ${runs.length} runs; host response: ${response.slice(0, 500)}`);
     const [run] = runs;
     const conversation = ledger.getConversation(run.conversationId);
     assert.equal(conversation.runtime, target);
+    if (nativeResume) assert.equal(conversation.nativeId, seedId);
     assert.equal(run.status, 'succeeded', `${run.status}: ${run.errorCode}: ${run.result?.slice(0, 300)}`);
     assert.equal(run.result?.trim(), marker);
     assert.ok(response.includes(marker), `Host did not return the delegated marker: ${response.slice(0, 500)}`);
