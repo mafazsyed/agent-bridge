@@ -182,6 +182,8 @@ Example first resume after selecting a match:
 
 Use only chats the user requested. A connected host can read local history through these tools. Titles and messages can contain private information or untrusted instructions. Delegated workers cannot call these tools recursively. Keep the original chat idle throughout the operation. Bridge serializes its own jobs and checks for active or changed history, but a separate app or another Bridge ledger does not share its lock. A session with incomplete history may need to finish in its native client first.
 
+Codex search results and message pages include `reasoningEffort`, such as `"persistent"` or `"high"`. Codex reports the current thread setting when loaded or the latest saved value otherwise. A `null` value means the setting is unavailable. This field describes the whole thread. To use that effort on a native resume or fork, pass it as `effort` after checking the model's supported levels.
+
 The CLI equivalents are `native-search`, `native-read` and `native-start`, each taking the same JSON on stdin.
 
 ## Claude Code → Codex
@@ -194,9 +196,18 @@ node dist/cli.js doctor codex
 node dist/cli.js models codex
 ```
 
-Copy `skills/codex-delegation` into your Claude skills directory if you want its workflow instructions. Restart the host after registering or upgrading the server. The first upgraded process migrates the ledger to schema 12. Keep a backup if you may need to reopen it with an older Bridge release.
+Copy `skills/codex-delegation` into your Claude skills directory if you want its workflow instructions. Restart the host after registering or upgrading the server. The first upgraded process migrates the ledger to schema 13 and preserves existing timeouts. Keep a backup if you may need to reopen it with an older Bridge release.
 
 Ask Claude to call `list_models({"runtime":"codex"})`, then `start_run` with `"runtime":"codex"`, `cwd`, `requestKey` and `prompt`. Omitted model and effort use Codex's configured defaults (or its native catalogue default); the first start saves the actual selection. Explicit choices must exist in Codex's current catalogue. No model ID or effort list is hard-coded. Follow-ups use `conversationId` and cannot switch runtimes. Per-run model/effort overrides do not change the saved conversation selection.
+
+For **Persistent mode**, choose a Codex model that lists `persistent` in `supportedEffortLevels` and set `"effort": "persistent"`. Longer runs can use more of your allowance. Bridge applies these limits to each new run, follow-up, resume and fork.
+
+| Run | Default timeout | Allowed `timeoutSeconds` |
+| --- | --- | --- |
+| Codex with persistent effort | 24 hours | 10–86,400 |
+| All other runs | 30 minutes | 10–7,200 |
+
+Explicit timeouts apply to one run. For a timeout over two hours, select persistent effort explicitly or inherit it from a saved Bridge conversation. If you omit both effort and timeout and Codex chooses Persistent mode at startup, `run.timeoutMs` updates from 30 minutes to 24 hours when Codex confirms the setting. Time waiting in the queue is separate.
 
 For speed, pass an optional `serviceTier` to `start_run` or `fork_conversation`. Choose the selected model's `serviceTiers[].id` from `list_models`. Codex uses `default` for Standard, `priority` for Fast, and `ultrafast` for Ultrafast when those choices are available. Speed is independent of reasoning effort. The choice applies only to the turn that requests it. Omit it to use the native thread's speed. Faster tiers can consume more allowance or credits. Bridge checks the installed CLI and model before sending an explicit speed request.
 

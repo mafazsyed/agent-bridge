@@ -11,6 +11,7 @@ import type { WorkspaceCheckpoint, HandoffNote } from './checkpoint.js';
 import type { RunUsage } from './usage.js';
 import { additionalFoldersSchema } from './folder-access.js';
 import type { SteerInput, SteeringRequest } from './types.js';
+import { runTimeout } from './run-timeout.js';
 
 export interface CreateRunInput {
   nativeStart?: boolean;
@@ -23,6 +24,7 @@ export interface CreateRunInput {
   model: string;
   effort: Effort;
   timeoutMs: number;
+  timeoutPending?: boolean;
   maxTurns: number;
   acknowledgeUncertain?: boolean;
 }
@@ -32,7 +34,7 @@ type Param = string | number | null;
 
 const ACTIVE = `status IN ('queued', 'running', 'needs_input')`;
 
-const SCHEMA_VERSION = 12;
+const SCHEMA_VERSION = 13;
 const RUNTIME_COLUMN = `runtime TEXT NOT NULL DEFAULT 'claude' CHECK (runtime IN ('claude', 'codex', 'antigravity'))`;
 
 // Private columns: ord gives deterministic insertion order, ack_unknown_through is the highest unknown
@@ -226,6 +228,7 @@ export class Store {
     if (!columns.some(c => c.name === 'permissions_json')) this.db.exec('ALTER TABLE runs ADD COLUMN permissions_json TEXT');
     if (!columns.some(c => c.name === 'usage_json')) this.db.exec('ALTER TABLE runs ADD COLUMN usage_json TEXT');
     if (!columns.some(c => c.name === 'service_tier')) this.db.exec('ALTER TABLE runs ADD COLUMN service_tier TEXT');
+    if (!columns.some(c => c.name === 'timeout_pending')) this.db.exec('ALTER TABLE runs ADD COLUMN timeout_pending INTEGER NOT NULL DEFAULT 0');
     if (!columns.some(c => c.name === 'steering_open')) this.db.exec('ALTER TABLE runs ADD COLUMN steering_open INTEGER NOT NULL DEFAULT 0');
     for (const name of ['diagnostics_json', 'checkpoint_json', 'handoff_json']) {
       if (!columns.some(c => c.name === name)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${name} TEXT`);
@@ -336,10 +339,10 @@ export class Store {
       const id = randomUUID();
       this.run(
         `INSERT INTO runs (id, conversation_id, request_key, fingerprint, prompt, model, effort, status, timeout_ms, max_turns,
-           created_at, updated_at, ack_unknown_through, permissions_json, service_tier)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
+           created_at, updated_at, ack_unknown_through, permissions_json, service_tier, timeout_pending)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`,
         id, c.id, input.requestKey, input.fingerprint, input.prompt, input.model, input.effort, input.timeoutMs, input.maxTurns,
-        now, now, ackThrough, input.permissions ? JSON.stringify(input.permissions) : null, input.serviceTier ?? null,
+        now, now, ackThrough, input.permissions ? JSON.stringify(input.permissions) : null, input.serviceTier ?? null, input.timeoutPending ? 1 : 0,
       );
       return { run: this.getRun(id), conversation: this.getConversation(c.id), created: true };
     });
@@ -537,7 +540,7 @@ export class Store {
     if (effort !== null && !bounded(effort, 64)) throw new BridgeError('invalid_argument', 'Applied effort must be null or a nonempty string of at most 64 characters.');
     return this.tx(() => {
       const r = this.one(
-        `SELECT r.status, r.worker_token, r.model, r.effort, c.id AS conversation_id, c.runtime, c.native_id, c.model AS conversation_model, c.effort AS conversation_effort
+        `SELECT r.status, r.worker_token, r.model, r.effort, r.timeout_ms, r.timeout_pending, c.id AS conversation_id, c.runtime, c.native_id, c.model AS conversation_model, c.effort AS conversation_effort
          FROM runs r JOIN conversations c ON c.id = r.conversation_id WHERE r.id = ?`,
         runId,
       );
@@ -558,7 +561,9 @@ export class Store {
         `UPDATE conversations SET native_id = ?, session_initialized = 1, model = ?, effort = ? WHERE id = ? AND (native_id IS NULL OR native_id = ?)`,
         nativeId, pin(r.conversation_model, r.model, runModel), pin(r.conversation_effort, r.effort, runEffort), conversationId, nativeId,
       );
-      this.run('UPDATE runs SET model = ?, effort = ?, updated_at = ? WHERE id = ? AND worker_token = ?', runModel, runEffort, this.now(), runId, token);
+      const timeoutMs = r.timeout_pending === 1 ? runTimeout(r.runtime as Conversation['runtime'], runEffort).timeoutMs : r.timeout_ms as number;
+      this.run('UPDATE runs SET model = ?, effort = ?, timeout_ms = ?, timeout_pending = 0, updated_at = ? WHERE id = ? AND worker_token = ?',
+        runModel, runEffort, timeoutMs, this.now(), runId, token);
       return this.getConversation(conversationId);
     });
   }

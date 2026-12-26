@@ -10,7 +10,7 @@ import { createMcpServer } from '../src/mcp.js';
 
 test('MCP advertises lifecycle tools and executes real handler/schema paths', async () => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'bridge-mcp-')));
-  const bridge = new Bridge({ stateDir: join(root, 'state'), executable: 'unused', maxActive: 1, staleMs: 120_000 }, () => {});
+  const bridge = new Bridge({ stateDir: join(root, 'state'), executable: 'unused', codexExecutable: 'unused', maxActive: 1, staleMs: 120_000 }, () => {});
   const server = createMcpServer(bridge);
   const client = new Client({ name: 'fixture', version: '1' });
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -19,6 +19,16 @@ test('MCP advertises lifecycle tools and executes real handler/schema paths', as
     const tools = await client.listTools();
     assert.deepEqual(tools.tools.map(t => t.name).sort(), ['answer_permission', 'cancel_run', 'capture_checkpoint', 'fork_conversation', 'get_account_limits', 'get_progress', 'get_run', 'get_transcript', 'list_conversations', 'list_models', 'list_permission_modes', 'list_runs', 'read_native_conversation', 'record_handoff', 'search_native_conversations', 'start_native_run', 'start_run', 'steer_run', 'wait_run']);
     const startTool = tools.tools.find(t => t.name === 'start_run')!;
+    for (const name of ['start_run', 'start_native_run', 'fork_conversation']) {
+      const timeout = tools.tools.find(t => t.name === name)!.inputSchema.properties!.timeoutSeconds as any;
+      assert.equal(timeout.maximum, 86_400);
+      assert.match(timeout.description, /persistent/);
+    }
+    const long = { requestKey: 'long', prompt: 'test', runtime: 'codex', cwd: root, timeoutSeconds: 86_400 };
+    assert.equal((await client.callTool({ name: 'start_run', arguments: { ...long, effort: 'high' } })).isError, true);
+    const persistent = await client.callTool({ name: 'start_run', arguments: { ...long, effort: 'persistent' } });
+    assert.equal((persistent.structuredContent as any).result.run.timeoutMs, 86_400_000);
+    bridge.store.requestCancel((persistent.structuredContent as any).result.run.id);
     assert.deepEqual((startTool.inputSchema.properties!.scope as any).enum, ['workspace', 'host']);
     assert.match(startTool.description!, /human explicitly authorizes/);
     const badScope = await client.callTool({ name: 'start_run', arguments: { requestKey: 'bad-scope', prompt: 'x', cwd: root, scope: 'host' } });

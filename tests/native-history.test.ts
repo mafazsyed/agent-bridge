@@ -54,8 +54,10 @@ test('Claude title lookup keeps duplicate choices distinct, pages and filters pr
     assert.equal(second.conversations.length, 1);
     assert.notEqual(first.conversations[0]!.nativeId, second.conversations[0]!.nativeId);
     assert.equal(first.conversations[0]!.conversationId, null);
+    assert.equal('reasoningEffort' in first.conversations[0]!, false);
     assert.equal((await bridge.searchNative({ ...args, query: 'missing' })).conversations.length, 0);
     const latest = await bridge.readNative({ ...target, limit: 2 });
+    assert.equal('reasoningEffort' in latest, false);
     assert.deepEqual(latest.messages.map(m => m.text), ['message 80', 'message 81']);
     const older = await bridge.readNative({ ...target, cursor: latest.nextCursor!, limit: 2 });
     assert.deepEqual(older.messages.map(m => m.text), ['message 78', 'message 79']);
@@ -161,6 +163,27 @@ test('a native write fork snapshots uncommitted files separately and prevents co
   } finally { bridge.close(); }
 });
 
+test('Codex search keeps native effort on each match without reading individual chats', async t => {
+  const { bridge, cwd, target } = fixture();
+  const query = { runtime: 'codex' as const, cwd, query: 'match' };
+  const row = { cwd, updatedAt: 100, name: 'Match', id: target.nativeId };
+  t.mock.method(CodexClient.prototype, 'request', async (method: string, { cursor }: { cursor?: string } = {}) => {
+    if (method === 'initialize') return {};
+    assert.equal(method, 'thread/list');
+    if (cursor) return { data: [ { ...row, id: randomUUID(), reasoningEffort: 'high' }, { ...row, id: randomUUID() },
+      { ...row, id: randomUUID(), reasoningEffort: { private: 'hidden' } } ] };
+    return { data: [{ ...row, name: 'ignored', reasoningEffort: 'low' }, { ...row, reasoningEffort: 'persistent' }], nextCursor: 'page2' };
+  });
+  try {
+    const first = await bridge.searchNative({ ...query, limit: 1 });
+    assert.equal(first.conversations[0]?.reasoningEffort, 'persistent');
+    assert.equal(first.nextOffset, 2);
+    const second = await bridge.searchNative({ ...query, offset: first.nextOffset! });
+    assert.deepEqual(second.conversations.map(c => c.reasoningEffort), ['high', null, null]);
+    assert.equal(second.nextOffset, null);
+  } finally { bridge.close(); }
+});
+
 test('Codex uses wrapped paginated items, checks the last turn, supports legacy readers and rejects foreign IDs', async t => {
   const { bridge, target, settings, input } = fixture();
   const chat = { ...target, runtime: 'codex' as const };
@@ -169,7 +192,7 @@ test('Codex uses wrapped paginated items, checks the last turn, supports legacy 
     { type: 'commandExecution', output: 'PRIVATE' }, { type: 'agentMessage', text: 'response' }];
   t.mock.method(CodexClient.prototype, 'request', async (method: string) => {
     if (method === 'initialize') return {};
-    if (method === 'thread/read') return { thread: { id, cwd: chat.cwd, turns: [{ status, id: 'turn', items }] } };
+    if (method === 'thread/read') return { thread: { id, cwd: chat.cwd, reasoningEffort: legacy ? undefined : 'persistent', turns: [{ status, id: 'turn', items }] } };
     if (legacy) throw new CodexRpcError(-32601, 'unknown');
     if (method === 'thread/items/list') return { data: [...items].reverse().map(item => ({ item })) };
     if (method === 'thread/turns/list') return { data: [{ status, id: 'turn' }] };
@@ -180,10 +203,16 @@ test('Codex uses wrapped paginated items, checks the last turn, supports legacy 
     status = 'completed';
     for (legacy of [false, true]) {
       assert.equal(await nativeCheckpoint(settings, chat), 'turn');
-      assert.deepEqual((await bridge.readNative(chat)).messages.map(m => m.text), ['user', 'response']);
+      const page = await bridge.readNative(chat);
+      assert.equal(page.reasoningEffort, legacy ? null : 'persistent');
+      assert.deepEqual(page.messages.map(m => m.text), ['user', 'response']);
     }
-    const fork = await bridge.startNative({ ...input, ...chat, action: 'fork' });
+    const fork = await bridge.startNative({ ...input, ...chat, action: 'fork', effort: 'persistent', timeoutSeconds: 86400 });
     assert.equal(fork.conversation.fork?.turnId, 'turn');
+    assert.equal(fork.run.timeoutMs, 86_400_000);
+    bridge.store.requestCancel(fork.run.id);
+    const resume = await bridge.startNative({ ...input, ...chat, requestKey: randomUUID(), effort: 'persistent' });
+    assert.equal(resume.run.timeoutMs, 86_400_000);
     id = randomUUID();
     await assert.rejects(bridge.readNative(chat), { code: 'session_not_found' });
   } finally { bridge.close(); }

@@ -126,7 +126,7 @@ test('a version 1 ledger migrates in place, keeps Claude identity and accepts ex
 
   const db = new DatabaseSync(join(dir, 'bridge.sqlite'));
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 12);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 13);
     assert.match(String(db.prepare(`SELECT sql FROM sqlite_master WHERE name = 'conversations_native'`).get()?.sql), /UNIQUE INDEX .*\(runtime, native_id\)/);
     assert.throws(() => db.prepare(`UPDATE conversations SET runtime = 'other'`).run(), /CHECK constraint/);
   } finally { db.close(); }
@@ -198,6 +198,71 @@ test('v10 ledgers keep old runs and persist a Codex speed selection across a reo
     assert.equal(reopened.start(request).created, false);
     assert.equal(reopened.start(request).run.serviceTier, 'ultrafast');
     assert.throws(() => reopened.start({ ...request, serviceTier: 'priority' }), code('idempotency_conflict'));
+  } finally { reopened.close(); }
+});
+
+test('only persistent Codex runs can exceed two hours, including inherited and overridden effort', () => {
+  const cwd = tempRoot();
+  const settings = settingsFor(join(cwd, 'state'), { codexExecutable: 'codex-fixture', agyExecutable: 'agy-fixture' });
+  const bridge = new Bridge(settings, () => {});
+  try {
+    const input = { cwd, requestKey: 'first', prompt: 'test', runtime: 'codex' as const, effort: 'persistent' };
+    const day = 86_400_000;
+    for (const runtime of ['claude', 'antigravity', 'codex'] as const) {
+      const normal = { ...input, runtime, effort: 'high', requestKey: runtime };
+      assert.throws(() => bridge.start({ ...normal, timeoutSeconds: 7201 }), code('invalid_input'));
+      assert.equal(bridge.start(normal).run.timeoutMs, 1_800_000);
+      assert.equal(bridge.start({ ...normal, timeoutSeconds: 7200, requestKey: runtime + '-max' }).run.timeoutMs, 7_200_000);
+    }
+    assert.throws(() => bridge.start({ ...input, runtime: 'antigravity', timeoutSeconds: 7201 }), code('invalid_input'));
+    for (const timeoutSeconds of [9, 86_401, 10.5]) {
+      assert.throws(() => bridge.start({ ...input, timeoutSeconds }), { name: 'ZodError' });
+    }
+    const { run, conversation } = bridge.start(input);
+    assert.equal(run.timeoutMs, day);
+    assert.equal(bridge.start(input).created, false);
+    assert.throws(() => bridge.start({ ...input, timeoutSeconds: 1800 }), code('idempotency_conflict'));
+    bridge.store.attachWorker(run.id, 'owner', process.pid);
+    assert.ok(bridge.store.claimRun(run.id, 'owner'));
+    bridge.store.bindNativeSession(run.id, 'owner', 'thread', 'model', 'persistent');
+    bridge.store.finishRun(run.id, 'owner', 'succeeded', 'ok');
+    const fork = { sourceConversationId: conversation.id, requestKey: 'fork', prompt: 'branch' };
+    assert.throws(() => bridge.fork({ ...fork, effort: 'high', timeoutSeconds: 7201 }), code('invalid_input'));
+    const child = bridge.fork(fork);
+    assert.equal(child.run.timeoutMs, day);
+    bridge.store.requestCancel(child.run.id);
+    const follow = { conversationId: conversation.id, requestKey: 'follow', prompt: 'continue' };
+    assert.equal(bridge.start({ ...follow, effort: 'high' }).run.timeoutMs, 1_800_000);
+    assert.equal(bridge.start({ ...follow, requestKey: 'inherited' }).run.timeoutMs, day);
+    assert.equal(bridge.start({ ...follow, requestKey: 'short', timeoutSeconds: 10 }).run.timeoutMs, 10_000);
+    assert.equal(bridge.start({ ...follow, requestKey: 'long', timeoutSeconds: 12_000 }).run.timeoutMs, 12_000_000);
+  } finally { bridge.close(); }
+});
+
+test('v12 deadlines stay fixed while new implicit deadlines can resolve after a reopen', () => {
+  const cwd = tempRoot();
+  const settings = settingsFor(join(cwd, 'state'), { codexExecutable: 'codex-fixture' });
+  const input = { runtime: 'codex' as const, cwd, requestKey: 'legacy', prompt: 'test' };
+  const before = new Bridge(settings, () => {});
+  const original = before.start(input);
+  before.close();
+  const db = new DatabaseSync(join(settings.stateDir, 'bridge.sqlite'));
+  db.exec('ALTER TABLE runs DROP COLUMN timeout_pending; PRAGMA user_version = 12');
+  db.close();
+  const bridge = new Bridge(settings, () => {});
+  const implicit = bridge.start({ ...input, requestKey: 'implicit' });
+  const limited = bridge.start({ ...input, requestKey: 'limited', timeoutSeconds: 1800 });
+  bridge.close();
+  const reopened = new Bridge(settings, () => {});
+  try {
+    for (const { run } of [original, implicit, limited]) {
+      reopened.store.attachWorker(run.id, 'owner', process.pid);
+      assert.ok(reopened.store.claimRun(run.id, 'owner'));
+      reopened.store.bindNativeSession(run.id, 'owner', run.id, 'model', 'persistent');
+      assert.equal(reopened.get(run.id).run.timeoutMs, run.id === implicit.run.id ? 86_400_000 : 1_800_000);
+      reopened.store.finishRun(run.id, 'owner', 'succeeded', 'ok');
+    }
+    assert.equal(reopened.start(input).run.id, original.run.id);
   } finally { reopened.close(); }
 });
 

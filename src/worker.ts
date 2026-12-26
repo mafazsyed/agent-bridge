@@ -62,8 +62,13 @@ async function main() {
           return; // Never keep renewing a lease after abort.
         }
         if (!store.heartbeat(runId, token)) reason = 'lease_lost';
-        else { lastHeartbeat = Date.now(); if (store.getRun(runId).cancelRequested) reason = 'cancelled'; }
-        if (!reason && Date.now() - run.startedAt! > run.timeoutMs) reason = 'timeout';
+        else {
+          lastHeartbeat = Date.now();
+          // Codex can resolve a native default to persistent when the thread binds.
+          const current = store.getRun(runId);
+          if (current.cancelRequested) reason = 'cancelled';
+          else if (lastHeartbeat - run.startedAt! > current.timeoutMs) reason = 'timeout';
+        }
         if (reason) abort.abort();
       } catch (error) { if (!tolerateBusy(error, lastHeartbeat, settings.staleMs)) { reason = 'lease_lost'; abort.abort(); } }
     }, 1000);

@@ -8,7 +8,7 @@ import { antigravityCheckpoint } from './antigravity-outcome.js';
 import { CodexClient, CodexRpcError } from './codex-client.js';
 import { runtimeExecutable, runtimeSetup, type Config } from './config.js';
 import type { Store } from './store.js';
-import { BridgeError, RUNTIMES, type Runtime, type Conversation } from './types.js';
+import { BridgeError, EFFORT_ID, RUNTIMES, type Runtime, type Conversation } from './types.js';
 
 const workspace = z.string().min(1).max(4096).refine(isAbsolute, 'Use the absolute directory of the native conversation.');
 export const nativeTarget = z.object({ runtime: z.enum(RUNTIMES), cwd: workspace, nativeId: z.string().uuid().toLowerCase() }).strict();
@@ -20,9 +20,14 @@ export const searchNativeSchema = z.object({
 export const readNativeSchema = nativeTarget.extend({
   cursor: z.string().min(1).max(4096).optional(), limit: z.number().int().min(1).max(30).default(10),
 });
-type Entry = NativeTarget & { title: string; updatedAt: number | null };
+type ThreadMetadata = { reasoningEffort?: string | null };
+type Entry = NativeTarget & ThreadMetadata & { title: string; updatedAt: number | null };
 type Message = { role: 'user' | 'assistant'; text: string; truncated: boolean };
-type Page = { messages: Message[]; nextCursor: string | null };
+type Page = ThreadMetadata & { messages: Message[]; nextCursor: string | null };
+function codexMetadata(thread: { reasoningEffort?: unknown }) {
+  const effort = thread.reasoningEffort;
+  return { reasoningEffort: typeof effort === 'string' && EFFORT_ID.test(effort) ? effort : null };
+}
 export function nativeDirectory(path: string) {
   if (!isAbsolute(path) || !statSync(path, { throwIfNoEntry: false })?.isDirectory()) throw new BridgeError('invalid_workspace', 'The native workspace must be an existing absolute directory.');
   return realpathSync.native(path);
@@ -92,12 +97,12 @@ export async function searchNative(settings: Config, raw: z.input<typeof searchN
   const query = input.query?.toLowerCase();
   // Offset counts native records, so even sparse searches can page without a persistent index.
   let scanned = 0;
-  function take(id: unknown, path: unknown, title: unknown, time: number) {
+  function take(id: unknown, path: unknown, title: unknown, time: number, metadata?: ThreadMetadata) {
     if (scanned++ < offset) return false;
     const label = typeof title === 'string' ? title : '';
     if (typeof path === 'string' && isAbsolute(path) && (!cwd || matches(path, cwd)) &&
         z.string().uuid().safeParse(id).success && (!query || label.toLowerCase().includes(query))) {
-      entries.push({ runtime, nativeId: String(id), cwd: path, title: label.slice(0, 300), updatedAt: Number.isFinite(time) ? time : null });
+      entries.push({ runtime, nativeId: String(id), cwd: path, title: label.slice(0, 300), updatedAt: Number.isFinite(time) ? time : null, ...metadata });
     }
     return entries.length >= limit || scanned - offset >= 1000;
   }
@@ -108,7 +113,7 @@ export async function searchNative(settings: Config, raw: z.input<typeof searchN
     for (const s of rows) if (take(s.sessionId, s.cwd, s.customTitle || s.summary || s.firstPrompt, s.lastModified)) { more = true; break; }
   } else if (runtime === 'codex') {
     await codex(settings, async rpc => {
-      for await (const t of codexEntries(rpc, cwd)) if (take(t.id, t.cwd, t.name || t.preview, t.updatedAt * 1000)) { more = true; break; }
+      for await (const t of codexEntries(rpc, cwd)) if (take(t.id, t.cwd, t.name || t.preview, t.updatedAt * 1000, codexMetadata(t))) { more = true; break; }
     });
   } else {
     await agy(settings, async (rpc, signal) => {
@@ -157,14 +162,14 @@ export async function readNative(settings: Config, raw: z.input<typeof readNativ
     return windowOf(rows.map(m => m.type === 'system' ? null : message(m.type, (m.message as any)?.content)).filter(present), t.cursor, t.limit);
   }
   if (t.runtime === 'codex') return codex(settings, async rpc => {
-    await codexThread(rpc, t);
+    const thread = await codexThread(rpc, t);
     try {
       const page = await rpc.request('thread/items/list', { threadId: t.nativeId, sortDirection: 'desc', limit: t.limit, cursor: t.cursor });
-      return { messages: codexMessages(page.data.reverse().map((row: any) => row.item ?? row)), nextCursor: page.nextCursor ?? null };
+      return { ...codexMetadata(thread), messages: codexMessages(page.data.reverse().map((row: any) => row.item ?? row)), nextCursor: page.nextCursor ?? null };
     } catch (e) {
       if (!(e instanceof CodexRpcError && (e.rpcCode === -32601 || /not supported|unsupported/i.test(e.message)))) throw e;
-      const thread = await codexThread(rpc, t, true);
-      return windowOf(codexMessages(thread.turns.flatMap((turn: any) => turn.items)), t.cursor, t.limit);
+      const full = await codexThread(rpc, t, true);
+      return { ...codexMetadata(thread), ...windowOf(codexMessages(full.turns.flatMap((turn: any) => turn.items)), t.cursor, t.limit) };
     }
   });
   const messages: Message[] = [];

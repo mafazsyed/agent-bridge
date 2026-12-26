@@ -9,6 +9,7 @@ const notify = (method, params) => send({ method, params });
 const reply = (m, result) => send({ id: m.id, result });
 const ask = (method, params) => new Promise(resolve => { const id = ++next; requests.set(id, resolve); send({ id, method, params }); });
 const model = { id: 'native-model', model: 'native-model', displayName: 'Fixture', description: 'Fixture', isDefault: true, defaultReasoningEffort: 'high', supportedReasoningEfforts: [{ reasoningEffort: 'high', description: 'High' }, { reasoningEffort: 'low', description: 'Low' }] };
+if (scenario === 'persistent-default') model.supportedReasoningEfforts.push({ reasoningEffort: 'persistent', description: 'Persistent' });
 if (scenario.startsWith('speed-')) model.serviceTiers = [
   { id: 'priority', name: 'Fast', description: 'Faster generation' },
   { id: 'ultrafast', name: 'Ultrafast', description: 'Fastest generation' },
@@ -25,7 +26,7 @@ createInterface({ input: process.stdin }).on('line', async line => {
     case 'initialize': if (scenario === 'startup-hang') break; reply(m, { userAgent: 'fixture/1' }); break;
     case 'account/read': reply(m, { account: scenario === 'signed-out' ? null : { type: 'chatgpt' }, requiresOpenaiAuth: true }); break;
     case 'account/rateLimits/read': reply(m, { rateLimits: { limitId: 'codex', primary: { usedPercent: 12, resetsAt: 1790000000, windowDurationMins: 300 } }, accountId: 'PRIVATE' }); break;
-    case 'config/read': reply(m, { config: { model: 'native-model', model_reasoning_effort: 'high',
+    case 'config/read': reply(m, { config: { model: 'native-model', model_reasoning_effort: scenario === 'persistent-default' ? 'persistent' : 'high',
       features: { apps: true, plugins: true, hooks: true, multi_agent: true, browser_use: true, computer_use: true, request_permissions_tool: true },
       skills: { bundled: { enabled: true }, include_instructions: true }, web_search: 'live',
       mcp_servers: { 'bridge.with.dot': { command: 'must-not-start' } } } }); break;

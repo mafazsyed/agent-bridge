@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { captureWorkspace } from './checkpoint.js';
 import { recovery, summarizeEvents } from './progress.js';
 import { Store, type CreateRunInput } from './store.js';
-import { BridgeError, CLAUDE_EFFORTS, NATIVE_DEFAULT, RUNTIMES, SERVICE_TIER_ID, TERMINAL, isClaudeEffort, type Conversation, type Run, type Runtime, type StartInput, type ForkInput, type SteeringRequest } from './types.js';
+import { BridgeError, CLAUDE_EFFORTS, EFFORT_ID, NATIVE_DEFAULT, RUNTIMES, SERVICE_TIER_ID, TERMINAL, isClaudeEffort, type Conversation, type Run, type Runtime, type StartInput, type ForkInput, type SteeringRequest } from './types.js';
 import { runtimeExecutable, runtimeSetup, type Config } from './config.js';
 import { resolveBase, forkBase } from './git.js';
 import { workerAlive } from './process-identity.js';
@@ -16,6 +16,7 @@ import { runtimePermissionsSchema, validatePermissions } from './permission-opti
 import { additionalFoldersSchema, normalizeAdditionalFolders, assertAdditionalFolders } from './folder-access.js';
 import { nativeCheckpoint, nativeDirectory, nativeTarget, readNative, readNativeSchema, searchNative, searchNativeSchema } from './native-history.js';
 import { validateWorkerScope } from './worker-scope.js';
+import { PERSISTENT_TIMEOUT_SECONDS, runTimeout } from './run-timeout.js';
 
 // The parsed input is the idempotency fingerprint: keep existing keys in order, append new optional keys
 // without defaults, so requests that omit them hash exactly as before.
@@ -23,8 +24,11 @@ export const startSchema = z.object({
   requestKey: z.string().min(1).max(200), prompt: z.string().min(1).max(100_000),
   conversationId: z.string().uuid().optional(), cwd: z.string().min(1).max(4096).optional(),
   mode: z.enum(['review', 'write']).optional(), model: z.string().min(1).max(150).optional(),
-  effort: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional(), baseRef: z.string().min(1).max(200).optional(),
-  timeoutSeconds: z.number().int().min(10).max(7200).optional(), maxTurns: z.number().int().min(1).max(100).optional(),
+  effort: z.string().regex(EFFORT_ID).optional(), baseRef: z.string().min(1).max(200).optional(),
+  timeoutSeconds: z.number().int().min(10).max(PERSISTENT_TIMEOUT_SECONDS).optional().describe(
+    'Codex persistent effort has a 24-hour default and maximum (86400 seconds). Other runs default to 1800 seconds and allow up to 7200. Set a shorter timeout to limit this run.',
+  ),
+  maxTurns: z.number().int().min(1).max(100).optional(),
   acknowledgeUncertain: z.boolean().optional(), runtime: z.enum(RUNTIMES).optional(),
   permissions: runtimePermissionsSchema.nullable().optional(),
   scope: z.enum(['workspace', 'host']).optional(),
@@ -190,12 +194,14 @@ export class Bridge {
         sessionInitialized: Boolean(resume), createdAt: Date.now(),
       };
     }
+    const effort = input.effort ?? conversation.effort;
     // Only Claude uses the maxTurns value; the other adapters use the run deadline.
     return this.submit({
       conversation, nativeStart: Boolean(native), requestKey: input.requestKey, fingerprint, prompt: input.prompt,
-      model: input.model ?? conversation.model, effort: input.effort ?? conversation.effort,
+      model: input.model ?? conversation.model, effort,
       permissions, serviceTier: input.serviceTier,
-      timeoutMs: (input.timeoutSeconds ?? 1800) * 1000, maxTurns: input.maxTurns ?? DEFAULT_MAX_TURNS,
+      ...runTimeout(runtime, effort === NATIVE_DEFAULT ? conversation.effort : effort, input.timeoutSeconds),
+      maxTurns: input.maxTurns ?? DEFAULT_MAX_TURNS,
       acknowledgeUncertain: input.acknowledgeUncertain,
     });
   }
@@ -234,7 +240,8 @@ export class Bridge {
     return this.submit({
       conversation, requestKey: input.requestKey, fingerprint, prompt: input.prompt,
       model: conversation.model, effort: conversation.effort, permissions, serviceTier: input.serviceTier,
-      timeoutMs: (input.timeoutSeconds ?? 1800) * 1000, maxTurns: input.maxTurns ?? DEFAULT_MAX_TURNS,
+      ...runTimeout(conversation.runtime, conversation.effort, input.timeoutSeconds),
+      maxTurns: input.maxTurns ?? DEFAULT_MAX_TURNS,
     });
   }
   private submit(input: CreateRunInput) {

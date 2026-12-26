@@ -34,6 +34,25 @@ test('Codex discovery reads all native model pages without creating a thread', a
   finally { await client.close(); f.clean(); }
 });
 
+test('Codex native persistent defaults update the running deadline and the saved effort', async () => {
+  const f = setup('persistent-default');
+  try {
+    assert.equal(f.run.timeoutMs, 1_800_000);
+    const queued = f.bridge.start({ conversationId: f.conversation.id, requestKey: 'queued', prompt: 'Continue' });
+    const execute = (id: string) => runCodex(f.settings, f.bridge.store, f.bridge.store.getRun(id),
+      f.bridge.store.getConversation(f.conversation.id), 'fixture', f.abort, f.open);
+    assert.ok((await execute(f.run.id)).success);
+    f.bridge.store.finishRun(f.run.id, 'fixture', 'succeeded', 'ok');
+    assert.equal(f.bridge.get(f.run.id).run.timeoutMs, 86_400_000);
+    assert.equal(f.bridge.get(f.run.id).conversation.effort, 'persistent');
+    f.bridge.store.attachWorker(queued.run.id, 'fixture', process.pid);
+    assert.ok(f.bridge.store.claimRun(queued.run.id, 'fixture'));
+    assert.ok((await execute(queued.run.id)).success);
+    assert.equal(f.bridge.get(queued.run.id).run.timeoutMs, 86_400_000);
+    assert.deepEqual(f.events().filter(e => e.method === 'turn/start').map(e => e.params.effort), ['persistent', 'persistent']);
+  } finally { f.clean(); }
+});
+
 for (const serviceTier of ['default', 'priority', 'ultrafast']) test(`Codex sends ${serviceTier} only on the delegated turn alongside reasoning effort`, async () => {
   const f = setup('speed-selection', 'review', { serviceTier, effort: 'low' });
   try {
