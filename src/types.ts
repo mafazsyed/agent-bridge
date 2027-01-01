@@ -95,7 +95,9 @@ export interface Permission {
   decision: 'pending' | 'allow' | 'deny' | 'expired';
   answers: Record<string, string> | null;
 }
+export interface DelegationOrigin { runtime: Runtime; conversationId?: string; title?: string }
 export interface StartInput {
+  origin?: DelegationOrigin;
   serviceTier?: string;
   additionalFolders?: AdditionalFolder[];
   scope?: WorkerScope;

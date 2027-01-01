@@ -1,0 +1,24 @@
+{
+  "name": "agent-bridge-viewer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "start": "electron .",
+    "dashboard": "node dashboard-smoke.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "smoke": "node smoke.mjs",
+    "package": "node package-app.mjs",
+    "controls": "node controls-smoke.mjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "@resvg/resvg-js": "2.6.2",
+    "playwright-core": "^1.64.1",
+    "png-to-ico": "3.0.2"
+  },
+  "dependencies": {
+    "electron": "44.9.1"
+  }
+}

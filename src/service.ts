@@ -34,6 +34,7 @@ export const startSchema = z.object({
   permissions: runtimePermissionsSchema.nullable().optional(),
   scope: z.enum(['workspace', 'host']).optional(),
   additionalFolders: additionalFoldersSchema.optional(),
+  origin: z.object({ runtime: z.enum(RUNTIMES), conversationId: z.string().min(1).max(200).optional(), title: z.string().min(1).max(200).optional() }).strict().optional().describe('Optional display metadata about the originating host chat. Only for new conversations.'),
   serviceTier: z.string().regex(SERVICE_TIER_ID).optional().describe(
     'Codex only. For this turn, use a serviceTiers[].id from list_models for the selected model. Omit to inherit native speed. Faster tiers can use more allowance or credits.',
   ),
@@ -140,6 +141,7 @@ export class Bridge {
       return { run: publicRun(prior), conversation: this.store.getConversation(prior.conversationId), created: false };
     }
     const saved = input.conversationId ? this.store.getConversation(input.conversationId) : null;
+    if (saved && input.origin) throw new BridgeError('immutable_conversation', 'Only set origin for a new conversation.');
     if (saved && input.runtime !== undefined && input.runtime !== saved.runtime) {
       throw new BridgeError('immutable_conversation', `A follow-up continues its saved ${saved.runtime} conversation. Omit runtime or start a new conversation.`);
     }
@@ -199,7 +201,7 @@ export class Bridge {
     const effort = input.effort ?? conversation.effort;
     // Only Claude uses the maxTurns value; the other adapters use the run deadline.
     return this.submit({
-      conversation, debate, nativeStart: Boolean(native), requestKey: input.requestKey, fingerprint, prompt: input.prompt,
+      conversation, debate, origin: input.origin, nativeStart: Boolean(native), requestKey: input.requestKey, fingerprint, prompt: input.prompt,
       model: input.model ?? conversation.model, effort,
       permissions, serviceTier: input.serviceTier,
       ...runTimeout(runtime, effort === NATIVE_DEFAULT ? conversation.effort : effort, input.timeoutSeconds),

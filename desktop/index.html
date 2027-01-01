@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>AgentBridge</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="centre.css">
+</head>
+<body>
+  <header class="titlebar">
+    <div class="brand"><img src="assets/bridge.svg" alt=""><strong>AgentBridge</strong><span id="separate-label" hidden>Separate history</span></div>
+    <div class="window-actions">
+      <button id="pop-out" title="Pop out into a window" aria-label="Pop out into a window"></button>
+      <button id="pin" title="Keep window on top" aria-label="Keep window on top" aria-pressed="false"></button>
+      <button id="preferences-toggle" title="Viewer preferences" aria-label="Viewer preferences" aria-expanded="false"></button>
+      <button id="hide" title="Hide viewer" aria-label="Hide viewer"></button>
+    </div>
+  </header>
+  <section id="preferences" hidden aria-label="Viewer preferences">
+    <label><input id="notifications" type="checkbox">Notify only for input, failures or uncertain outcomes</label>
+    <p id="notification-help" hidden>Notifications require an installed desktop build on this system.</p>
+    <label><input id="shortcut" type="checkbox">Toggle dashboard with <kbd id="keys">Ctrl + Alt + B</kbd></label>
+    <p id="shortcut-help" hidden>Shortcut unavailable. Check other apps or use the tray icon.</p>
+    <label><input id="presentation" type="checkbox">Hide conversation content for screen sharing</label>
+    <p>Closing this window keeps your agents running.</p>
+    <button id="quit">Quit AgentBridge</button>
+  </section>
+  <div id="notice" role="status" hidden></div>
+  <div id="compact-legacy" hidden>Read-only history · Expand for options</div>
+  <div id="legacy" hidden>Shared history is read-only <button id="separate">Use separate history</button><button id="upgrade">Upgrade…</button></div>
+  <main>
+    <aside id="tasks">
+      <nav id="nav" aria-label="Workspace">
+        <button id="new-task" class="primary">New task</button>
+        <button id="chats">Native chats</button>
+        <button id="debates">Debates</button>
+      </nav>
+      <label class="search"><span id="search-icon" aria-hidden="true"></span><input id="search" type="search" placeholder="Search" aria-label="Find a conversation"></label>
+      <div class="filters" role="group" aria-label="Filter conversations">
+        <button data-scope="all" aria-pressed="true">All</button><button data-scope="active" aria-pressed="false">Active</button><button data-scope="attention" aria-pressed="false">Attention</button>
+      </div>
+      <div id="task-list" aria-label="Linked conversations"></div>
+      <div id="empty" class="empty" hidden><h2>No conversations</h2><p>Start a task or open a native chat.</p></div>
+
+    </aside>
+    <section id="conversation" aria-label="Selected conversation">
+      <div id="workbench" hidden></div>
+      <div id="detail-empty" class="empty"><h2>No conversation selected</h2></div>
+      <div id="detail" hidden>
+        <div class="detail-top">
+          <button id="back" aria-label="Back to conversations"></button>
+          <div class="detail-heading"><div id="detail-label"></div><div id="detail-route"></div><div class="detail-facts"><span id="detail-meta"></span><span id="detail-status"></span></div></div>
+          <button id="stop" class="stop" hidden>Stop</button>
+          <div class="transcript-toolbar">
+            <label class="turn-picker"><span>Conversation</span><select id="turns" aria-label="Conversation turn"></select></label>
+            <button id="copy-reply" title="Copy the latest reply" hidden>Copy reply</button>
+          </div>
+        </div>
+        <div id="more-row" hidden><button id="load-more">Show earlier activity</button></div>
+        <div id="timeline" tabindex="0" aria-label="Conversation transcript"></div>
+        <button id="jump-latest" hidden>New activity ↓</button>
+        <div id="respond" hidden></div>
+      </div>
+    </section>
+  </main>
+  <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+  <script type="module" src="renderer.mjs"></script>
+</body>
+</html>

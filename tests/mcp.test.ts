@@ -17,7 +17,12 @@ test('MCP advertises lifecycle tools and executes real handler/schema paths', as
   try {
     await server.connect(b); await client.connect(a);
     const tools = await client.listTools();
-    assert.deepEqual(tools.tools.map(t => t.name).sort(), ['answer_permission', 'cancel_debate', 'cancel_run', 'capture_checkpoint', 'fork_conversation', 'get_account_limits', 'get_debate', 'get_progress', 'get_run', 'get_transcript', 'list_conversations', 'list_debates', 'list_models', 'list_permission_modes', 'list_runs', 'read_native_conversation', 'record_handoff', 'search_native_conversations', 'start_debate', 'start_native_run', 'start_run', 'steer_run', 'wait_run']);
+    assert.deepEqual(tools.tools.map(t => t.name).sort(), ['answer_permission', 'cancel_debate', 'cancel_run', 'capture_checkpoint', 'fork_conversation', 'get_account_limits', 'get_debate', 'get_progress', 'get_run', 'get_transcript', 'list_conversations', 'list_debates', 'list_models', 'list_permission_modes', 'list_runs', 'open_dashboard', 'read_native_conversation', 'record_handoff', 'search_native_conversations', 'start_debate', 'start_native_run', 'start_run', 'steer_run', 'wait_run']);
+    for (const args of [{ view: 'bogus' }, { runId: 'bad' }, { view: 'active', debateId: '00000000-0000-4000-8000-000000000001' },
+      {runId: '00000000-0000-4000-8000-000000000001'}, {debateId: '00000000-0000-4000-8000-000000000001'}, {path: 'anything'}]) {
+      const response = await client.callTool({name: 'open_dashboard', arguments: args});
+      assert.equal(response.isError, true);
+    }
     const startTool = tools.tools.find(t => t.name === 'start_run')!;
     for (const name of ['start_run', 'start_native_run', 'fork_conversation']) {
       const timeout = tools.tools.find(t => t.name === name)!.inputSchema.properties!.timeoutSeconds as any;

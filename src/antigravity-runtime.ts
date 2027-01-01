@@ -128,6 +128,7 @@ export async function runAntigravity(settings: Config, store: Store, run: Run, c
         flush();
         if (update.status === 'completed') toolCompleted = true;
         if (update.status || update.title) store.appendEvent(run.id, 'tool', { tool: String(update.title ?? update.kind ?? 'Antigravity tool').slice(0, 500),
+          kind: typeof update.kind === 'string' ? update.kind.slice(0, 40) : undefined,
           itemId: String(update.toolCallId ?? '').slice(0, 240), status: update.status });
       } else if (update.sessionUpdate === 'config_option_update' || update.sessionUpdate === 'current_mode_update') {
         const options = Array.isArray(update.configOptions) ? update.configOptions : [];

@@ -96,12 +96,19 @@ default_tools_approval_mode = "approve"
 
 Only enable that setting when you want Codex to call all of this server's tools, including `answer_permission`, under your task instructions. With default permissions a delegated Claude Bash command still stops at the bridge's one-time approval; this setting lets Codex supply that approval when your authorization covers it. It does not make the worktree a sandbox. The delegation skill explains the workflow. See [Codex MCP configuration](https://developers.openai.com/codex/mcp/) for per-tool alternatives.
 
+## Desktop dashboard
+
+Ask your agent to **open the AgentBridge dashboard** or **show me what needs attention**. The optional [desktop dashboard](docs/desktop-control-centre.md) opens a small menu-bar or tray view on macOS and Windows. Toggle it with **Control + Option + B** on Mac or **Ctrl + Alt + B** on Windows. Each debate takes one row. Click **Expand** for task setup, native chats and debates. Linux opens the window directly. Older histories open read-only with a separate window available for new work.
+
+After building the checkout, run `npm --prefix desktop ci` and `node dist/cli.js view`. Run `npm --prefix desktop run package` to build a standalone app for this computer.
+
 ## Use
 
 Ask your MCP-enabled agent to delegate a review to Opus. It can use:
 
 | Tool | Purpose |
 | --- | --- |
+| `open_dashboard` | Show the local dashboard, filter by activity or attention, or jump to a run or debate when asked |
 | `list_models` | Read the selected runtime's live model catalogue and effort capabilities |
 | `list_permission_modes` | Discover native permission controls without submitting a prompt |
 | `get_account_limits` | Read current native account quota windows without inference |

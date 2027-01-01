@@ -10,12 +10,13 @@ import type { RunDiagnostics } from './run-diagnostics.js';
 import type { WorkspaceCheckpoint, HandoffNote } from './checkpoint.js';
 import type { RunUsage } from './usage.js';
 import { additionalFoldersSchema } from './folder-access.js';
-import type { SteerInput, SteeringRequest } from './types.js';
+import type { DelegationOrigin, SteerInput, SteeringRequest } from './types.js';
 import { runTimeout } from './run-timeout.js';
 import type { Debate, DebateSlot, DebateSpec, DebateTurn } from './debate.js';
 import { processIdentity } from './process-identity.js';
 
 export interface CreateRunInput {
+  origin?: DelegationOrigin;
   debate?: DebateSlot;
   nativeStart?: boolean;
   serviceTier?: string;
@@ -428,6 +429,7 @@ export class Store {
         id, c.id, input.requestKey, input.fingerprint, input.prompt, input.model, input.effort, input.timeoutMs, input.maxTurns,
         now, now, ackThrough, input.permissions ? JSON.stringify(input.permissions) : null, input.serviceTier ?? null, input.timeoutPending ? 1 : 0,
       );
+      if (input.origin) this.run('INSERT INTO events (run_id, at, type, data) VALUES (?, ?, ?, ?)', id, now, 'delegation_origin', JSON.stringify(input.origin));
       if (input.debate) this.run('INSERT INTO debate_turns (debate_id, round, seat, run_id) VALUES (?, ?, ?, ?)',
         input.debate.debateId, input.debate.round, input.debate.seat, id);
       return { run: this.getRun(id), conversation: this.getConversation(c.id), created: true };

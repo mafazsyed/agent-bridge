@@ -18,3 +18,4 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run check
+      - run: npm --prefix desktop test

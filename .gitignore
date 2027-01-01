@@ -1,5 +1,7 @@
 node_modules/
 dist/
+output/
+release/
 .local/
 .env
 .env.*

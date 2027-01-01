@@ -1,3 +1,4 @@
+import { commandKind } from './activity-summary.js';
 import { createHash } from 'node:crypto';
 import { trackRuntime } from './runtime-process.js';
 import { stopReason, saveDiagnostics } from './run-diagnostics.js';
@@ -181,6 +182,9 @@ export async function runCodex(settings: Config, store: Store, run: Run, convers
       if (!turnId || eventTurn !== turnId) return;
       const snapshot = codexUsage(p.tokenUsage);
       if (snapshot) { usage = snapshot; saveUsage(store, run.id, token, usage); }
+    }
+    if (method === 'item/started' && ['commandExecution','fileChange'].includes(p.item?.type)) {
+      store.appendEvent(run.id, 'activity', { tool: p.item.type, kind: commandKind(p.item.command) }, `codex-start:${eventTurn}:${p.item.id}`);
     }
     if (method === 'item/started' && p.item?.type === 'fileChange') permissions.fileItems.set(p.item.id, p.item.changes);
     if (method === 'item/fileChange/patchUpdated') permissions.fileItems.set(p.itemId, p.changes);

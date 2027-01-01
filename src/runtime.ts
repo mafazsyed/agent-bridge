@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Store } from './store.js';
 import { BridgeError, type Conversation, type Run } from './types.js';
 import { evaluateTool } from './policy.js';
+import { activitySummary, commandKind } from './activity-summary.js';
 import type { Config } from './config.js';
 import { claudeOptions } from './claude-options.js';
 import { validatePermissions, type ClaudePermissions } from './permission-options.js';
@@ -107,7 +108,9 @@ export async function runClaude(settings: Config, store: Store, run: Run, conver
       }
       if (abort.signal.aborted || !store.heartbeat(run.id, token) || store.getRun(run.id).cancelRequested) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Run no longer owns an uncancelled lease.' } };
       const decision = policy.evaluate(input.tool_name, input.tool_input as Record<string, unknown>);
-      store.appendEvent(run.id, 'tool', { tool: input.tool_name, decision: native && decision.kind !== 'deny' ? 'native' : decision.kind });
+      store.appendEvent(run.id, 'tool', { tool: input.tool_name, decision: native && decision.kind !== 'deny' ? 'native' : decision.kind,
+        summary: activitySummary(input.tool_name, input.tool_input),
+        kind: input.tool_name === 'Bash' ? commandKind((input.tool_input as {command?:unknown})?.command) : undefined });
       if (native && decision.kind !== 'deny') return {};
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision.kind, permissionDecisionReason: decision.reason } };
     }] }],

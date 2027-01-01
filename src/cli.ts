@@ -21,7 +21,18 @@ async function input(): Promise<string> {
 }
 async function main() {
   const [command, arg, extra, cursor] = process.argv.slice(2);
+  if (command === 'view') {
+    requireTopLevel();
+    const { launchViewer } = await import('./viewer-launch.js');
+    const options = arg === '--run' && extra ? { runId: extra } : arg === '--debate' && extra ? { debateId: extra } :
+      !extra && (!arg || arg === '--active' || arg === '--attention' || arg === '--window') ?
+        { view: (arg?.slice(2) ?? 'overview') as 'active' | 'attention' | 'window' | 'overview' } : null;
+    if (!options || process.argv.length > 5) throw new BridgeError('invalid_input', 'Use view [--active | --attention | --window | --run ID | --debate ID].');
+    console.log(JSON.stringify(await launchViewer(options)));
+    return;
+  }
   if (!command || command === '--help') {
+    console.log('Desktop\n  view                    Open the compact dashboard [--active | --attention | --window | --run ID | --debate ID]\n');
     console.log('Debates\n  debate                  Read start_debate JSON from stdin\n  debates [ABSOLUTE_CWD]  List recent debates\n  debate-get ID           Read rounds and synthesis\n  debate-cancel ID        Stop a debate\n');
     console.log('Agent Bridge\n  mcp                     Start stdio MCP server\n  models [claude|codex|antigravity]    List native models and effort capabilities\n  permissions [claude|codex|antigravity]  Discover native permission controls\n  limits [claude|codex|antigravity]    Read current account quota without inference\n  native-search | native-read | native-start    Read native conversation JSON from stdin\n  start                   Read start_run JSON from stdin\n  fork                    Read fork_conversation JSON from stdin\n  steer RUN_ID            Read {requestKey, prompt} JSON for live input\n  progress RUN_ID         Concise status, recovery and checkpoint\n  transcript RUN_ID [CURSOR]  Read normalized activity\n  checkpoint RUN_ID       Capture read-only Git workspace state\n  handoff RUN_ID          Read {summary, unfinishedWork, checks} JSON\n  get RUN_ID [CURSOR]      Read progress/results\n  wait RUN_ID [SECONDS] [CURSOR]  Wait for new progress (up to 50s)\n  cancel RUN_ID            Request cancellation\n  answer PERMISSION_ID    Read {decision, answers?} JSON from stdin\n  runs | conversations    List saved work\n  prune [DAYS]            Remove old task content; preserve receipts\n  doctor [claude|codex|antigravity]    Check the native CLI and state directory\n\nRequires Node 24+ and an authenticated Claude Code, Codex or Antigravity CLI. See README for permissions and recovery.');
     return;
@@ -71,7 +82,11 @@ async function main() {
       case 'handoff': result = bridge.handoff({ ...JSON.parse(await input()), runId: arg! }); break;
       case 'get': result = bridge.get(arg!, integer(extra ?? '0')); break;
       case 'wait': result = await bridge.wait(arg!, integer(cursor ?? '0'), integer(extra ?? '30')); break;
-      case 'cancel': result = publicRun(bridge.store.requestCancel(arg!)); break;
+      case 'cancel': {
+        const run = bridge.store.requestCancel(arg!);
+        result = extra === '--compact' ? { id: run.id, status: run.status, cancelRequested: run.cancelRequested } : publicRun(run);
+        break;
+      }
       case 'answer': {
         const response = JSON.parse(await input());
         if (!['allow', 'deny'].includes(response.decision)) throw new Error('decision must be allow or deny');
