@@ -105,6 +105,10 @@ Ask your MCP-enabled agent to delegate a review to Opus. It can use:
 | `list_models` | Read the selected runtime's live model catalogue and effort capabilities |
 | `list_permission_modes` | Discover native permission controls without submitting a prompt |
 | `get_account_limits` | Read current native account quota windows without inference |
+| `start_debate` | Get independent reviews, optional critique and rebuttal, and one recommendation |
+| `get_debate` | Read progress, answers, pending inputs and run IDs by `debateId` |
+| `list_debates` | Find recent debates, optionally in an exact project directory |
+| `cancel_debate` | Stop new rounds and request cancellation of all unfinished runs |
 | `start_run` | Start a job or queue a follow-up on a conversation |
 | `steer_run` | Add instructions to a running job, with a saved delivery receipt |
 | `fork_conversation` | Branch an idle conversation into independent native history and send its first prompt |
@@ -145,6 +149,34 @@ For implementation, add `"mode": "write", "baseRef": "HEAD"` to a **new** conver
 You can use the CLI independently: pipe the same JSON into `node dist/cli.js start`, then use `get RUN_ID`, `wait RUN_ID`, `cancel RUN_ID`, `runs` and `conversations`. `answer PERMISSION_ID` reads `{ "decision": "allow" | "deny", "answers": { "question": "answer" } }` from stdin. Only supply `answers` for a question.
 
 For incremental progress, use `get RUN_ID CURSOR` and `wait RUN_ID SECONDS CURSOR`, passing the previous `nextCursor`. Cursor zero retrieves existing progress immediately.
+
+## Debate a project decision
+
+In Claude Code, try the [debate panel](plugins/agent-bridge-debate/README.md) with `node scripts/debate-preview.mjs /path/to/project` after building. Enter `/debate Should retries live in the SDK or the job queue?`. Select **Model & effort** beside each reviewer to choose from its live catalogue or leave the defaults in place. Check the run count before pressing Start. Use `/debate` alone to reopen a project debate. The preview uses its own Bridge database.
+
+Any MCP client can call `start_debate` with the following input. The CLI accepts the same JSON on stdin via `node dist/cli.js debate`.
+
+```json
+{
+  "requestKey": "retry-design-1",
+  "cwd": "/path/to/project",
+  "topic": "Should retries live in the SDK or the job queue? Check duplicate delivery.",
+  "participants": [{"runtime": "claude"}, {"runtime": "codex"}],
+  "rounds": 2
+}
+```
+
+1. Each reviewer answers independently in a fresh workspace review. The jobs can run concurrently up to the normal Bridge limit.
+2. With two rounds (the default), each reviewer sees the same labeled answers from round one and challenges them. A third round adds rebuttals based on round two.
+3. A fresh reviewer weighs all rounds, recommends a decision and reports remaining disagreements and a concrete check. It uses the first participant's settings unless you pass a separate `synthesizer`.
+
+Choose two or three participants from `claude`, `codex` and `antigravity`. Each participant and the synthesizer can specify a `model` and `effort` from `list_models`. **Each debate uses up to participants × rounds + 1 runs**, five in this example and ten for three reviewers over three rounds. One round gives you independent reviews plus synthesis. Each run has its own `timeoutSeconds` (default 300, range 10–1,800).
+
+**Choose providers you trust with this project.** Reviewers can read the live workspace. The question and answers can contain project details. Bridge shares up to 3,000 characters of each reviewer’s final answer across the selected providers. It does not forward the host chat or raw tool traces. Normal review permissions and configured native integrations still apply. Debates cannot request write mode, host scope or additional folders. Verify claims before acting on them.
+
+Save `debateId` and poll `get_debate`. Use `list_debates` to recover after disconnecting. Retry an uncertain start with the same input and key. CLI equivalents are `debate-get ID`, `debates [ABSOLUTE_CWD]` and `debate-cancel ID`. Use the same `AGENT_BRIDGE_HOME` across clients.
+
+Each turn has a `runId`. Use `get_run` for full answers, usage, errors and pending inputs, or `steer_run` for guidance when available. The panel and `get_debate` show up to 8,000 characters of synthesis. A failed, uncertain or empty review stops the group. No turn is automatically retried. After cancellation, wait for `stopping` to clear and inspect any uncertain runs. Pruning protects active debates and clears old topics and turn content while preserving receipts.
 
 ## Continue a chat you started in another app
 
@@ -196,7 +228,7 @@ node dist/cli.js doctor codex
 node dist/cli.js models codex
 ```
 
-Copy `skills/codex-delegation` into your Claude skills directory if you want its workflow instructions. Restart the host after registering or upgrading the server. The first upgraded process migrates the ledger to schema 13 and preserves existing timeouts. Keep a backup if you may need to reopen it with an older Bridge release.
+Copy `skills/codex-delegation` into your Claude skills directory if you want its workflow instructions. Let active jobs finish and back up the ledger before upgrading. The first upgraded process migrates it to schema 14 for debates and preserves existing timeouts. Older binaries cannot open the upgraded ledger. Restart all host MCP connections together.
 
 Ask Claude to call `list_models({"runtime":"codex"})`, then `start_run` with `"runtime":"codex"`, `cwd`, `requestKey` and `prompt`. Omitted model and effort use Codex's configured defaults (or its native catalogue default); the first start saves the actual selection. Explicit choices must exist in Codex's current catalogue. No model ID or effort list is hard-coded. Follow-ups use `conversationId` and cannot switch runtimes. Per-run model/effort overrides do not change the saved conversation selection.
 

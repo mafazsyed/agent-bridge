@@ -17,6 +17,7 @@ import { additionalFoldersSchema, normalizeAdditionalFolders, assertAdditionalFo
 import { nativeCheckpoint, nativeDirectory, nativeTarget, readNative, readNativeSchema, searchNative, searchNativeSchema } from './native-history.js';
 import { validateWorkerScope } from './worker-scope.js';
 import { PERSISTENT_TIMEOUT_SECONDS, runTimeout } from './run-timeout.js';
+import type { DebateSlot } from './debate.js';
 
 // The parsed input is the idempotency fingerprint: keep existing keys in order, append new optional keys
 // without defaults, so requests that omit them hash exactly as before.
@@ -66,7 +67,7 @@ export function delegationDepth(env: NodeJS.ProcessEnv = process.env): number {
 export function requireTopLevel() {
   if (delegationDepth() > 0) throw new BridgeError('delegation_loop', 'Delegated workers cannot mutate Agent Bridge jobs or approvals.');
 }
-export function workerEnv(settings: Config, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function hostEnv(settings: Config, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return {
     ...base, AGENT_BRIDGE_HOME: settings.stateDir, AGENT_BRIDGE_CLAUDE_PATH: settings.executable,
     ...(settings.codexExecutable ? { AGENT_BRIDGE_CODEX_PATH: settings.codexExecutable } : {}),
@@ -74,9 +75,10 @@ export function workerEnv(settings: Config, base: NodeJS.ProcessEnv = process.en
     ...(settings.agyGeminiDir ? { AGENT_BRIDGE_AGY_GEMINI_DIR: settings.agyGeminiDir } : {}),
     ...(settings.isolateNativeConfig ? { AGENT_BRIDGE_TEST_ISOLATE_NATIVE_CONFIG: '1' } : {}),
     AGENT_BRIDGE_MAX_ACTIVE: String(settings.maxActive),
-    // start() refuses nested delegation, so a launched worker is always the first level; its runtime children inherit this.
-    AGENT_BRIDGE_DELEGATION_DEPTH: '1',
   };
+}
+export function workerEnv(settings: Config, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...hostEnv(settings, base), AGENT_BRIDGE_DELEGATION_DEPTH: '1' };
 }
 export function publicRun(run: Run) {
   const { workerToken: _token, workerIdentity: _identity, fingerprint: _fingerprint, prompt: _prompt, ...visible } = run;
@@ -125,10 +127,10 @@ export class Bridge {
     const revision = await nativeCheckpoint(this.settings, { runtime: input.runtime, nativeId: input.nativeId, cwd });
     return this.startValidated({ ...input, cwd }, { fingerprint, fork, revision, id: input.nativeId });
   }
-  start(raw: StartInput) {
-    return this.startValidated(startSchema.parse(raw));
+  start(raw: StartInput, debate?: DebateSlot) {
+    return this.startValidated(startSchema.parse(raw), undefined, debate);
   }
-  private startValidated(input: StartInput, native?: { fingerprint: string; fork: boolean; revision: string; id: string }) {
+  private startValidated(input: StartInput, native?: { fingerprint: string; fork: boolean; revision: string; id: string }, debate?: DebateSlot) {
     requireTopLevel();
     this.reconcile();
     const fingerprint = native?.fingerprint ?? createHash('sha256').update(JSON.stringify(input)).digest('hex');
@@ -197,7 +199,7 @@ export class Bridge {
     const effort = input.effort ?? conversation.effort;
     // Only Claude uses the maxTurns value; the other adapters use the run deadline.
     return this.submit({
-      conversation, nativeStart: Boolean(native), requestKey: input.requestKey, fingerprint, prompt: input.prompt,
+      conversation, debate, nativeStart: Boolean(native), requestKey: input.requestKey, fingerprint, prompt: input.prompt,
       model: input.model ?? conversation.model, effort,
       permissions, serviceTier: input.serviceTier,
       ...runTimeout(runtime, effort === NATIVE_DEFAULT ? conversation.effort : effort, input.timeoutSeconds),

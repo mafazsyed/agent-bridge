@@ -41,6 +41,48 @@ async function fixture() {
   return { root, env, command, getTerminal, cleanup };
 }
 
+test('debate survives MCP disconnect, runs serially at maxActive=1 and reopens from CLI', async () => {
+  const f = await fixture();
+  const host = new Client({ name: 'debate-test', version: '1' });
+  const spec = { requestKey: 'debate-process', cwd: f.root, topic: 'Check the design',
+    participants: [{ runtime: 'claude', effort: 'high' }, { runtime: 'codex', effort: 'low' }] };
+  let id: string | undefined;
+  try {
+    const env = Object.fromEntries(Object.entries(f.env).filter((item): item is [string, string] => typeof item[1] === 'string'));
+    env.AGENT_BRIDGE_MAX_ACTIVE = '1';
+    env.AGENT_BRIDGE_CODEX_PATH = process.execPath;
+    const fixtureUrl = pathToFileURL(resolve('tests/fixtures/codex-app-server.mjs')).href;
+    const record = join(f.root, 'codex.jsonl');
+    writeFileSync(join(f.root, 'package.json'), '{"type":"module"}');
+    writeFileSync(join(f.root, 'app-server'), `process.argv = [process.execPath, 'fixture', 'debate', ${JSON.stringify(record)}]; await import(${JSON.stringify(fixtureUrl)});`);
+    await host.connect(new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp'], env }));
+    const result = await host.callTool({ name: 'start_debate', arguments: spec });
+    assert.ok(!result.isError);
+    const started = (result.structuredContent as any).result;
+    id = started.debateId;
+    await host.close();
+    const retry = await f.command(['debate'], spec);
+    assert.equal(retry.debateId, id);
+    assert.equal(retry.created, false);
+    const deadline = Date.now() + 45_000;
+    let done;
+    do {
+      await delay(250);
+      done = await f.command(['debate-get', started.debateId]);
+      assert.ok(done.turns.filter((t: any) => t.status === 'running').length <= 1);
+    } while (done.status === 'running' && Date.now() < deadline);
+    assert.equal(done.status, 'succeeded', JSON.stringify(done));
+    assert.deepEqual(done.turns.map((t: any) => t.role), ['A', 'B', 'A', 'B', 'synthesis']);
+    assert.deepEqual(done.turns.map((t: any) => t.answer), ['fixture done', 'native result', 'fixture done', 'native result', 'fixture done']);
+    assert.equal((await f.command(['runs'])).length, 5);
+    assert.equal((await f.command(['debates', f.root]))[0].debateId, id);
+  } finally {
+    await host.close();
+    if (id) await f.command(['debate-cancel', id]);
+    await f.cleanup();
+  }
+});
+
 test('real stdio MCP disconnect leaves its delegated worker alive', async () => {
   const f = await fixture();
   const client = new Client({ name: 'acceptance', version: '1' });

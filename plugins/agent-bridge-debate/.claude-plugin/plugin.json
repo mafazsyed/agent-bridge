@@ -1,0 +1,7 @@
+{
+  "name": "agent-bridge-debate",
+  "author": { "name": "Agent Bridge contributors" },
+  "version": "0.1.0",
+  "description": "Compare independent reviews, follow rebuttals and inspect the final decision in Claude Code.",
+  "license": "MIT"
+}

@@ -12,8 +12,11 @@ import type { RunUsage } from './usage.js';
 import { additionalFoldersSchema } from './folder-access.js';
 import type { SteerInput, SteeringRequest } from './types.js';
 import { runTimeout } from './run-timeout.js';
+import type { Debate, DebateSlot, DebateSpec, DebateTurn } from './debate.js';
+import { processIdentity } from './process-identity.js';
 
 export interface CreateRunInput {
+  debate?: DebateSlot;
   nativeStart?: boolean;
   serviceTier?: string;
   permissions?: RuntimePermissions | null;
@@ -34,7 +37,7 @@ type Param = string | number | null;
 
 const ACTIVE = `status IN ('queued', 'running', 'needs_input')`;
 
-const SCHEMA_VERSION = 13;
+const SCHEMA_VERSION = 14;
 const RUNTIME_COLUMN = `runtime TEXT NOT NULL DEFAULT 'claude' CHECK (runtime IN ('claude', 'codex', 'antigravity'))`;
 
 // Private columns: ord gives deterministic insertion order, ack_unknown_through is the highest unknown
@@ -84,6 +87,16 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS runs_conversation ON runs(conversation_id, created_at, ord);
 CREATE INDEX IF NOT EXISTS runs_status ON runs(status);
+CREATE TABLE IF NOT EXISTS debates (
+  id TEXT PRIMARY KEY, request_key TEXT NOT NULL UNIQUE, fingerprint TEXT NOT NULL,
+  spec TEXT NOT NULL, created_at INTEGER NOT NULL, finished_at INTEGER, error_code TEXT,
+  coordinator_pid INTEGER, coordinator_identity TEXT, heartbeat_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS debates_recent ON debates(created_at DESC);
+CREATE TABLE IF NOT EXISTS debate_turns (
+  debate_id TEXT NOT NULL REFERENCES debates(id), round INTEGER NOT NULL, seat INTEGER NOT NULL,
+  run_id TEXT NOT NULL UNIQUE REFERENCES runs(id), PRIMARY KEY (debate_id, round, seat)
+);
 CREATE TABLE IF NOT EXISTS events (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL REFERENCES runs(id),
@@ -170,6 +183,11 @@ const toRun = (r: Row): Run => ({
   cancelRequested: r.cancel_requested === 1,
   result: r.result as string | null,
   errorCode: r.error_code as string | null,
+});
+
+const toDebate = (row: Row): Debate => ({
+  id: row.id as string, spec: JSON.parse(row.spec as string), createdAt: row.created_at as number,
+  finishedAt: row.finished_at as number | null, errorCode: row.error_code as string | null,
 });
 
 const toEvent = (r: Row): Event => ({
@@ -276,13 +294,74 @@ export class Store {
 
   prune(before: number): number {
     return this.tx(() => {
-      const old = `status IN ('succeeded', 'failed', 'cancelled', 'unknown') AND finished_at < ?`;
+      this.run("UPDATE debates SET spec = json_set(spec, '$.topic', '[pruned]') WHERE finished_at < ?", before);
+      const old = `status IN ('succeeded', 'failed', 'cancelled', 'unknown') AND finished_at < ?
+        AND NOT EXISTS (SELECT 1 FROM debate_turns t JOIN debates d ON d.id = t.debate_id
+          WHERE t.run_id = runs.id AND (d.finished_at IS NULL OR d.finished_at >= ?1))`;
       this.run(`DELETE FROM events WHERE run_id IN (SELECT id FROM runs WHERE ${old})`, before);
       this.run(`UPDATE permissions SET input = '{}', answers = NULL WHERE run_id IN (SELECT id FROM runs WHERE ${old})`, before);
       this.run(`UPDATE steering_requests SET prompt = '[pruned]' WHERE run_id IN (SELECT id FROM runs WHERE ${old})`, before);
       // Keep tiny idempotency receipts and conversation identity to prevent accidental duplicate dispatch.
       return this.run(`UPDATE runs SET prompt = '[pruned]', result = NULL, checkpoint_json = NULL, handoff_json = NULL WHERE ${old} AND (prompt <> '[pruned]' OR result IS NOT NULL OR checkpoint_json IS NOT NULL OR handoff_json IS NOT NULL)`, before);
     });
+  }
+
+  findDebate(key: string, fingerprint: string): string | undefined {
+    const row = this.one('SELECT id, fingerprint FROM debates WHERE request_key = ?', key);
+    if (row && row.fingerprint !== fingerprint) throw new BridgeError('idempotency_conflict', 'This key belongs to a different debate.');
+    return row?.id as string | undefined;
+  }
+
+  createDebate(key: string, fingerprint: string, spec: DebateSpec) {
+    return this.tx(() => {
+      const prior = this.findDebate(key, fingerprint);
+      if (prior) return { id: prior, created: false };
+      const id = randomUUID();
+      this.run('INSERT INTO debates(id, request_key, fingerprint, spec, created_at) VALUES (?, ?, ?, ?, ?)',
+        id, key, fingerprint, JSON.stringify(spec), this.now());
+      return { id, created: true };
+    });
+  }
+
+  recentDebates(limit: number, cwd?: string) {
+    // Listing needs only the statuses, never the prompts, transcripts or answers.
+    return this.all(`SELECT d.*, (SELECT json_group_array(r.status) FROM debate_turns t
+        JOIN runs r ON r.id = t.run_id WHERE t.debate_id = d.id) AS statuses
+      FROM debates d WHERE (? IS NULL OR json_extract(spec, '$.cwd') = ?)
+      ORDER BY created_at DESC, rowid DESC LIMIT ?`, cwd ?? null, cwd ?? null, limit)
+      .map(row => ({ debate: toDebate(row), statuses: JSON.parse(row.statuses as string) as RunStatus[] }));
+  }
+
+  debateSnapshot(id: string): { debate: Debate; turns: DebateTurn[] } {
+    const row = this.one('SELECT * FROM debates WHERE id = ?', id);
+    if (!row) throw new BridgeError('not_found', 'Debate not found.');
+    const turns = this.all(`SELECT t.round, t.seat, r.* FROM debate_turns t JOIN runs r ON r.id = t.run_id
+      WHERE t.debate_id = ? ORDER BY t.round, t.seat`, id);
+    return { debate: toDebate(row),
+      turns: turns.map(t => ({ round: t.round as number, seat: t.seat as number, run: toRun(t) })) };
+  }
+
+  claimDebate(id: string) {
+    const identity = processIdentity(process.pid);
+    if (!identity) throw new BridgeError('worker_identity_unavailable', 'Cannot establish the debate coordinator identity.');
+    return this.run(`UPDATE debates SET coordinator_pid = ?, coordinator_identity = ?, heartbeat_at = ?
+      WHERE id = ? AND finished_at IS NULL AND coordinator_pid IS NULL`, process.pid, identity, this.now(), id) === 1;
+  }
+
+  heartbeatDebate(id: string) {
+    return this.run('UPDATE debates SET heartbeat_at = ? WHERE id = ? AND coordinator_pid = ? AND finished_at IS NULL',
+      this.now(), id, process.pid) === 1;
+  }
+
+  endDebate(id: string, error: string | null) {
+    this.tx(() => this.endDebateInside(id, error));
+  }
+
+  private endDebateInside(id: string, error: string | null) {
+    if (!this.run('UPDATE debates SET finished_at = ?, error_code = ? WHERE id = ? AND finished_at IS NULL', this.now(), error, id)) return;
+    if (error) for (const turn of this.all('SELECT run_id FROM debate_turns WHERE debate_id = ?', id)) {
+      this.cancelInside(turn.run_id as string);
+    }
   }
 
   createRun(input: CreateRunInput): { run: Run; conversation: Conversation; created: boolean } {
@@ -297,6 +376,11 @@ export class Store {
         return { run, conversation: this.getConversation(run.conversationId), created: false };
       }
       const c = input.conversation;
+      if (input.debate) {
+        const owner = this.one('SELECT spec FROM debates WHERE id = ? AND finished_at IS NULL AND coordinator_pid = ?', input.debate.debateId, process.pid);
+        if (!owner) throw new BridgeError('debate_closed', 'Debate was stopped before dispatch.');
+        if (c.mode !== 'review' || c.cwd !== JSON.parse(owner.spec as string).cwd) throw new BridgeError('workspace_conflict', 'Debate requires the original review directory.');
+      }
       // Serialize first attachment across MCP hosts in the same transaction as insertion.
       if (input.nativeStart) {
         const nativeId = c.fork?.nativeId ?? c.nativeId ?? c.id;
@@ -344,6 +428,8 @@ export class Store {
         id, c.id, input.requestKey, input.fingerprint, input.prompt, input.model, input.effort, input.timeoutMs, input.maxTurns,
         now, now, ackThrough, input.permissions ? JSON.stringify(input.permissions) : null, input.serviceTier ?? null, input.timeoutPending ? 1 : 0,
       );
+      if (input.debate) this.run('INSERT INTO debate_turns (debate_id, round, seat, run_id) VALUES (?, ?, ?, ?)',
+        input.debate.debateId, input.debate.round, input.debate.seat, id);
       return { run: this.getRun(id), conversation: this.getConversation(c.id), created: true };
     });
   }
@@ -680,13 +766,15 @@ export class Store {
   }
 
   requestCancel(runId: string): Run {
-    const now = this.now();
-    this.tx(() => {
-      this.run(`UPDATE runs SET cancel_requested = 1, updated_at = ? WHERE id = ? AND ${ACTIVE} AND cancel_requested = 0`, now, runId);
-      this.run(`UPDATE runs SET status = 'cancelled', error_code = 'cancelled', finished_at = ?, updated_at = ? WHERE id = ? AND status = 'queued' AND worker_token IS NULL`, now, now, runId);
-      this.closeSteeringInside(runId, false);
-    });
+    this.tx(() => this.cancelInside(runId));
     return this.getRun(runId);
+  }
+
+  private cancelInside(runId: string) {
+    const now = this.now();
+    this.run(`UPDATE runs SET cancel_requested = 1, updated_at = ? WHERE id = ? AND ${ACTIVE} AND cancel_requested = 0`, now, runId);
+    this.run(`UPDATE runs SET status = 'cancelled', error_code = 'cancelled', finished_at = ?, updated_at = ? WHERE id = ? AND status = 'queued' AND worker_token IS NULL`, now, now, runId);
+    this.closeSteeringInside(runId, false);
   }
 
   finishRun(
@@ -715,10 +803,21 @@ export class Store {
   reconcile(staleBefore: number, alive?: (run: Run) => boolean | undefined): number {
     const now = this.now();
     // Probe outside the write transaction. Re-check the lease inside it, so a returning heartbeat wins.
+    const lost = this.all(`SELECT id, coordinator_pid, coordinator_identity FROM debates
+      WHERE finished_at IS NULL AND COALESCE(heartbeat_at, created_at) < ?`, staleBefore).filter(row => {
+      if (!alive || !row.coordinator_pid) return true;
+      const identity = processIdentity(row.coordinator_pid as number);
+      return identity !== undefined && identity !== row.coordinator_identity;
+    });
     const candidates = this.all(`SELECT * FROM runs WHERE ${ACTIVE} AND COALESCE(heartbeat_at, created_at) < ? ORDER BY ord LIMIT 100`, staleBefore)
       .map(toRun).filter(run => alive ? alive(run) === false : true);
     return this.tx(() => {
       let changed = 0;
+      for (const row of lost) {
+        if (this.one('SELECT 1 FROM debates WHERE id = ? AND COALESCE(heartbeat_at, created_at) < ?', row.id as string, staleBefore)) {
+          this.endDebateInside(row.id as string, 'coordinator_lost');
+        }
+      }
       for (const run of candidates) {
         const neverStarted = run.status === 'queued';
         const count = this.run(`UPDATE runs SET status = ?, error_code = ?, finished_at = ?, updated_at = ? WHERE id = ? AND ${ACTIVE} AND COALESCE(heartbeat_at, created_at) < ? AND worker_token IS ?`, neverStarted ? 'failed' : 'unknown', neverStarted ? 'worker_start_lost' : 'worker_lost', now, now, run.id, staleBefore, run.workerToken);

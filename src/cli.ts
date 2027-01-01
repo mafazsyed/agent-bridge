@@ -9,6 +9,7 @@ import { discoverCodexModels } from './codex-models.js';
 import { BridgeError, RUNTIMES, type Runtime } from './types.js';
 import { createPermissionDiscovery } from './permission-discovery.js';
 import { discoverAccountLimits } from './limits.js';
+import { cancelDebate, debateIdSchema, getDebate, listDebates, startDebate } from './debate.js';
 
 async function input(): Promise<string> {
   let text = '';
@@ -21,6 +22,7 @@ async function input(): Promise<string> {
 async function main() {
   const [command, arg, extra, cursor] = process.argv.slice(2);
   if (!command || command === '--help') {
+    console.log('Debates\n  debate                  Read start_debate JSON from stdin\n  debates [ABSOLUTE_CWD]  List recent debates\n  debate-get ID           Read rounds and synthesis\n  debate-cancel ID        Stop a debate\n');
     console.log('Agent Bridge\n  mcp                     Start stdio MCP server\n  models [claude|codex|antigravity]    List native models and effort capabilities\n  permissions [claude|codex|antigravity]  Discover native permission controls\n  limits [claude|codex|antigravity]    Read current account quota without inference\n  native-search | native-read | native-start    Read native conversation JSON from stdin\n  start                   Read start_run JSON from stdin\n  fork                    Read fork_conversation JSON from stdin\n  steer RUN_ID            Read {requestKey, prompt} JSON for live input\n  progress RUN_ID         Concise status, recovery and checkpoint\n  transcript RUN_ID [CURSOR]  Read normalized activity\n  checkpoint RUN_ID       Capture read-only Git workspace state\n  handoff RUN_ID          Read {summary, unfinishedWork, checks} JSON\n  get RUN_ID [CURSOR]      Read progress/results\n  wait RUN_ID [SECONDS] [CURSOR]  Wait for new progress (up to 50s)\n  cancel RUN_ID            Request cancellation\n  answer PERMISSION_ID    Read {decision, answers?} JSON from stdin\n  runs | conversations    List saved work\n  prune [DAYS]            Remove old task content; preserve receipts\n  doctor [claude|codex|antigravity]    Check the native CLI and state directory\n\nRequires Node 24+ and an authenticated Claude Code, Codex or Antigravity CLI. See README for permissions and recovery.');
     return;
   }
@@ -46,12 +48,17 @@ async function main() {
     console.log(JSON.stringify({ node: process.version, runtime, version, executable, stateDir: settings.stateDir, maxActive: settings.maxActive, authentication: `Not tested. ${runtimeSetup(runtime)}` }, null, 2));
     return;
   }
-  if (['start', 'fork', 'steer', 'cancel', 'answer', 'prune', 'checkpoint', 'handoff'].includes(command)) requireTopLevel();
+  if (['start', 'fork', 'steer', 'cancel', 'answer', 'prune', 'checkpoint', 'handoff',
+    'debate', 'debate-get', 'debate-cancel', 'debates'].includes(command)) requireTopLevel();
   const bridge = new Bridge(settings);
   if (command === 'mcp') { await serve(bridge); return; }
   try {
     let result: unknown;
     switch (command) {
+      case 'debate': result = startDebate(bridge, JSON.parse(await input())); break;
+      case 'debates': result = listDebates(bridge, { cwd: arg }); break;
+      case 'debate-get': result = getDebate(bridge, debateIdSchema.parse({ debateId: arg }).debateId); break;
+      case 'debate-cancel': result = cancelDebate(bridge, debateIdSchema.parse({ debateId: arg }).debateId); break;
       case 'native-search': result = await bridge.searchNative(JSON.parse(await input())); break;
       case 'native-read': result = await bridge.readNative(JSON.parse(await input())); break;
       case 'native-start': result = await bridge.startNative(JSON.parse(await input())); break;

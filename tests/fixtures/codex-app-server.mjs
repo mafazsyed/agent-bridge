@@ -2,7 +2,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
 const [scenario, record] = process.argv.slice(2);
-let threadId = 'native-thread'; const turnId = 'native-turn';
+let threadId = scenario === 'debate' ? 'native-' + process.pid : 'native-thread'; const turnId = 'native-turn';
 let next = 1000; const requests = new Map();
 const send = m => process.stdout.write(JSON.stringify(m) + '\n');
 const notify = (method, params) => send({ method, params });
