@@ -70,7 +70,10 @@ test('activity is bounded, completion uses checkpoints and real command exit cod
   const reader=new LedgerReader(stateDir)
   const id=first.id
   try {
-    store.appendEvent(id,'tool',{tool:'Read',summary:'index.ts'})
+    // Start a fresh sequence independent of the preview fixture's prior activity.
+    store.appendEvent(id,'text',{text:'Checking the entry points.'})
+    for (const summary of ['index.ts','main.ts','index.ts'])
+      store.appendEvent(id,'tool',{tool:'Read',summary})
     assert.equal(reader.activity([id])[id],'Reading 2 files')
     store.appendEvent(id,'activity',{tool:'commandExecution',kind:'test'})
     assert.equal(reader.activity([id])[id],'Running tests')
