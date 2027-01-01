@@ -30,9 +30,6 @@ body[data-mode="viewer"]:not([data-platform="darwin"]) .brand { visibility: hidd
 .window-actions { display: flex; gap: 4px; -webkit-app-region: no-drag; }
 .window-actions button { width: 28px; height: 28px; display: grid; place-items: center; color: var(--muted); }
 .window-actions button[aria-pressed="true"] { color: var(--text); background: var(--selected); }
-#preferences { padding: 14px 16px; background: var(--sidebar); border-bottom: 1px solid var(--line); }
-#preferences label { display: flex; align-items: center; gap: 6px; margin-bottom: 9px; font-size: 12px; }
-#preferences p { font-size: 12px; color: var(--muted); margin: 0; }
 #notification-help { margin: -3px 0 10px !important; }
 #quit { margin-top: 10px; padding: 3px 8px; border: 1px solid var(--line); font-size: 12px; }
 #notice { padding: 8px 16px; background: var(--sidebar); border-bottom: 1px solid var(--line); font-size: 12px; }
@@ -106,15 +103,28 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: 280px minma
 .message.prompt .message-text { font-size: 13px; }
 .clamped { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .show-prompt { font-size: 12px; color: var(--muted); padding: 3px 0 0; }
-.formatted { white-space: normal; }
-.formatted p { white-space: pre-wrap; margin: 0 0 12px; }
-.formatted h3 { font-size: 14px; margin: 18px 0 8px; font-weight: 600; }
-.formatted h3:first-child { margin-top: 0; }
-.formatted ul, .formatted ol { padding-left: 22px; margin: 8px 0 14px; }
-.formatted li { margin: 4px 0; white-space: pre-wrap; }
-.formatted code { font: .9em/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; background: var(--sidebar); border-radius: 2px; padding: 1px 3px; }
-.formatted pre { padding: 12px; background: var(--sidebar); overflow-x: auto; white-space: pre; border-radius: 3px; }
-.formatted pre code { padding: 0; }
+.formatted {white-space:normal; line-height:1.65; overflow-wrap:anywhere}
+.formatted p {white-space:pre-wrap; margin:0 0 12px}
+.formatted h3 {font-size:16px; margin:20px 0 8px; font-weight:630; letter-spacing:-.02em}
+.formatted > :first-child {margin-top:0}
+.formatted > :last-child {margin-bottom:0}
+.formatted ul,.formatted ol {padding-left:22px; margin:8px 0 14px}
+.formatted li {margin:4px 0; white-space:pre-wrap}
+.formatted li::marker {color:var(--muted)}
+.formatted code {font:.9em/1.5 ui-monospace,SFMono-Regular,Consolas,monospace; background:var(--hover); border-radius:5px; padding:2px 4px}
+.formatted pre {padding:14px; background:var(--sidebar); border:1px solid var(--line); overflow-x:auto; white-space:pre; border-radius:10px}
+.formatted pre code {padding:0; background:none}
+.formatted hr {border:none; border-top:1px solid var(--line); margin:18px 0}
+.formatted blockquote {border-left:3px solid var(--line); margin:14px 0; padding-left:14px; color:var(--muted)}
+.table-scroll {margin:14px 0 20px; overflow:auto; border:1px solid var(--line); border-radius:11px; scrollbar-width:thin}
+.formatted table {width:100%; border-spacing:0; font-size:13px; line-height:1.55; text-align:left; overflow-wrap:break-word}
+.formatted th {background:var(--sidebar); font-size:12px; font-weight:600; color:var(--muted)}
+.formatted :is(td,th) {padding:10px 13px; vertical-align:top; min-width:7em; max-width:32em}
+.formatted :is(td,th):first-child {min-width:5em}
+.formatted td {border-top:1px solid var(--line)}
+.formatted tr:hover td {background:color-mix(in srgb,var(--hover) 45%,transparent)}
+.formatted .align-center {text-align:center}
+.formatted .align-right {text-align:right}
 .message.prompt .message-label { color: var(--muted); }
 .action-group { margin: -7px 0 22px; font-size: 11px; color: var(--muted); }
 .action-group > summary { cursor: pointer; padding: 4px 0; }

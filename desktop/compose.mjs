@@ -1,4 +1,4 @@
-import { $, api, agents, button, el, errorText, field, label, logo, note, project, providers, row, segments, settings, sheet, shortcut, submission } from './ui.mjs'
+import { $, api, agents, button, composer, el, errorText, field, label, logo, note, project, providers, row, segments, settings, sheet, shortcut, submission } from './ui.mjs'
 import { runtimeName } from './conversation-model.mjs'
 
 function timeoutInput(defaultSeconds) {
@@ -32,7 +32,7 @@ export function compose(root, debate, done, folder = '') {
       {...base,runtime,prompt:prompt.value,mode:write?'write':'review',...(write ? {baseRef:'HEAD'} : {}),...choices[runtime].value})
     if (start.isConnected) done(result)
   },'primary','send')
-  shortcut(prompt,start)
+  if (debate) shortcut(prompt,start)
   const editor = el('div','compose')
   const runInfo = note('')
   const judge = el('select','control')
@@ -50,8 +50,7 @@ export function compose(root, debate, done, folder = '') {
       access.textContent = write ? 'Edits start in a separate Git worktree at HEAD. Uncommitted changes stay in the original folder.' :
         'Review reads project files. Your configured integrations still apply.'
     })
-    editor.append(agent,agentHint,model,label('Project',path.node),label('Instructions',prompt),mode,access)
-    start.append('Start task')
+    editor.append(agent,agentHint,label('Project',path.node),mode,access)
   } else {
     const people = el('div','reviewers')
     const update = () => {
@@ -85,7 +84,7 @@ export function compose(root, debate, done, folder = '') {
   }
   const advanced = el('details','options',el('summary','','Time limit'),timeout.node,
     note(debate ? 'Each run defaults to 300 seconds, including persistent effort.' : 'Defaults to 30 minutes, or 24 hours with Codex persistent effort.'))
-  editor.append(advanced,el('div','submit',start))
+  editor.append(advanced,debate ? el('div','submit',start) : composer(prompt,model,start,'Start task'))
   root.append(editor)
 }
 
@@ -174,7 +173,7 @@ export function respond(detail, disabled, open, debate, refresh) {
   const send = submission()
   const text = field(steering ? 'Guide the running agent…' : 'Send a follow-up…',true)
   text.value = draft || ''
-  const options = settings(c.runtime,'Saved settings')
+  const options = settings(c.runtime,c)
   const meta = note(steering && x.steeringStatus ? 'Guidance · '+x.steeringStatus :
     steering ? 'Applies to this run' : (c.mode === 'write' ? 'Edit access' : 'Review') + ' · '+c.cwd)
   if (steering) meta.classList.add('guidance')
@@ -193,12 +192,7 @@ export function respond(detail, disabled, open, debate, refresh) {
     if (steering) { text.value=''; meta.textContent='Guidance · '+result.status; refresh() }
     else open(result.runId)
   }
-  const go = button(steering?'Guide':'Send',()=>deliver(false),'primary','send')
-  const controls = row()
-  if (!steering && c.runtime !== 'antigravity') controls.append(button('Fork',()=>deliver(true),'outline'))
-  controls.append(go)
-  shortcut(text,go)
-  dock.append(meta,text)
-  if (!steering) dock.append(options.node)
-  dock.append(controls)
+  const go = button('',()=>deliver(false))
+  const fork = !steering && c.runtime !== 'antigravity' ? ()=>deliver(true) : null
+  dock.append(meta,composer(text,steering ? null : options.node,go,steering?'Guide':'Send',fork))
 }

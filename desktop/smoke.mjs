@@ -22,7 +22,7 @@ try {
   delete launchEnv.ELECTRON_RUN_AS_NODE;
   app = await electron.launch({
     executablePath: process.env.AGENT_BRIDGE_TEST_ELECTRON ?? require('electron'),
-    args: [here], timeout: 30000,
+    args: process.env.AGENT_BRIDGE_TEST_ELECTRON ? [] : [here], timeout: 30000,
     env: launchEnv,
   });
   const popup = await app.firstWindow();
@@ -163,7 +163,10 @@ try {
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter(w => w.isVisible()).some(w => w.isAlwaysOnTop())), true);
     await pin.click();
     pinTest = 'passed';
-    if (process.platform === 'darwin') assert.equal(await app.evaluate(({ app }) => app.dock.isVisible()), false);
+    await page.waitForFunction(() => document.querySelector('#pin').getAttribute('aria-pressed') === 'false');
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some(w => w.isVisible() && w.isAlwaysOnTop())), false);
+    // The development shell hides its generic Electron dock icon. The packaged app keeps its own.
+    if (process.platform === 'darwin') assert.equal(await app.evaluate(({ app }) => app.dock.isVisible() === app.isPackaged), true);
   }
   fixture.store.db.prepare("DELETE FROM events WHERE run_id = ? AND (data LIKE '%History event %' OR data LIKE '%HISTORY_FROZEN_MARKER%')").run(fixture.first.id);
   await page.waitForFunction(() => ![...document.querySelectorAll('.message-text')].some(el => el.textContent.startsWith('History event ')));

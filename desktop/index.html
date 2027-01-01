@@ -14,18 +14,18 @@
     <div class="window-actions">
       <button id="pop-out" title="Pop out into a window" aria-label="Pop out into a window"></button>
       <button id="pin" title="Keep window on top" aria-label="Keep window on top" aria-pressed="false"></button>
-      <button id="preferences-toggle" title="Viewer preferences" aria-label="Viewer preferences" aria-expanded="false"></button>
+      <button id="preferences-toggle" popovertarget="preferences" title="Viewer preferences" aria-label="Viewer preferences"></button>
       <button id="hide" title="Hide viewer" aria-label="Hide viewer"></button>
     </div>
   </header>
-  <section id="preferences" hidden aria-label="Viewer preferences">
-    <label><input id="notifications" type="checkbox">Notify only for input, failures or uncertain outcomes</label>
+  <section id="preferences" popover aria-label="Viewer preferences">
+    <h2>Preferences</h2>
+    <label><span>Notifications<small>Only for input, failures or uncertain outcomes</small></span><input id="notifications" type="checkbox"></label>
     <p id="notification-help" hidden>Notifications require an installed desktop build on this system.</p>
-    <label><input id="shortcut" type="checkbox">Toggle dashboard with <kbd id="keys">Ctrl + Alt + B</kbd></label>
+    <label><span>Dashboard shortcut</span><kbd id="keys">Ctrl + Alt + B</kbd><input id="shortcut" type="checkbox"></label>
     <p id="shortcut-help" hidden>Shortcut unavailable. Check other apps or use the tray icon.</p>
-    <label><input id="presentation" type="checkbox">Hide conversation content for screen sharing</label>
-    <p>Closing this window keeps your agents running.</p>
-    <button id="quit">Quit AgentBridge</button>
+    <label><span>Screen sharing<small>Hide conversation content</small></span><input id="presentation" type="checkbox" aria-label="Hide conversation content for screen sharing"></label>
+    <footer><p>Closing the window keeps agents running.</p><button id="quit">Quit AgentBridge</button></footer>
   </section>
   <div id="notice" role="status" hidden></div>
   <div id="compact-legacy" hidden>Read-only history · Expand for options</div>

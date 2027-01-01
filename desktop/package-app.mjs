@@ -23,8 +23,11 @@ try {
   writeFileSync(join(dir,'package.json'),JSON.stringify({...pkg,name:'agent-bridge',productName:'AgentBridge',main:'desktop/main.mjs',scripts:{},devDependencies:{}}))
   cpSync(join(root,'dist'),join(dir,'dist'),{recursive:true,filter:file=>!file.endsWith('.map') && !file.endsWith('.d.ts')})
   for (const file of ['assets','index.html','style.css','centre.css','main.mjs','preload.cjs','renderer.mjs','ui.mjs',
-    'dashboard.mjs','library.mjs','compose.mjs','control.mjs','helper.mjs','icons.mjs','reply-format.mjs','window-policy.mjs','conversation-model.mjs'])
+    'backend.mjs','dashboard.mjs','library.mjs','compose.mjs','control.mjs','helper.mjs','icons.mjs','reply-format.mjs','window-policy.mjs','conversation-model.mjs'])
     cpSync(join(src,file),join(dir,'desktop',file),{recursive:true})
+  // The sandboxed renderer imports the lexer directly via a local module URL.
+  for (const file of ['node_modules/marked/lib/marked.esm.js','node_modules/marked/LICENSE'])
+    cpSync(join(src,file),join(dir,'desktop',file))
   const mark = readFileSync(join(src,'assets/bridge.svg'))
   const png = size => new Resvg(mark,{fitTo:{mode:'width',value:size}}).render().asPng()
   let icon = join(staging,'AgentBridge')

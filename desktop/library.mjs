@@ -1,4 +1,4 @@
-import { api, button, el, field, logo, note, project, providers, row, segments, settings, shortcut, submission, errorText } from './ui.mjs'
+import { api, button, el, field, logo, note, project, providers, row, segments, settings, composer, submission, errorText } from './ui.mjs'
 import { runtimeName, dateLabel, basename } from './conversation-model.mjs'
 import { formatReply } from './reply-format.mjs'
 import { safeDisplay } from './window-policy.mjs'
@@ -91,7 +91,7 @@ export function chats(root, openRun, readOnly) {
     if (!await load() || busy) return
     if (readOnly) { footer.append(note('This history is read-only. Use a separate window for new work.')); return }
     const text = field('Continue this conversation…',true)
-    const choice = settings(runtime,conversationId?'Saved settings':'Default model')
+    const choice = settings(runtime,conversationId ? {} : undefined)
     const submit = submission()
     let working = false
     async function start(fork) {
@@ -106,13 +106,10 @@ export function chats(root, openRun, readOnly) {
         if (token === epoch && view.isConnected) openRun(result.runId)
       } finally { working=false }
     }
-    const resume = button('Resume',()=>start(false),'primary')
-    const actions = row()
-    if (runtime !== 'antigravity') actions.append(button('Fork',()=>start(true),'outline'))
-    actions.append(resume)
-    shortcut(text,resume)
+    const resume = button('',()=>start(false))
+    const fork = runtime === 'antigravity' ? null : ()=>start(true)
     footer.append(note((mode === 'write' ? 'Linked chat has edit access.' : 'Review access.')+' Keep the native app idle. Resume adds to the original chat.'),
-      text,choice.node,actions)
+      composer(text,choice.node,resume,'Resume',fork))
     history.scrollTop = history.scrollHeight
   }
 }

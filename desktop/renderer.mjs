@@ -341,8 +341,7 @@ function receive(value) {
   $('pin').title = value.settings.canPin ? 'Keep window on top' : 'Always on top is unavailable on this desktop';
   $('pin').setAttribute('aria-pressed', String(value.settings.pinned));
   if (value.dashboardScope && !$('sheet').open) {
-    $('preferences').hidden = true;
-    $('preferences-toggle').setAttribute('aria-expanded', 'false');
+    $('preferences').hidePopover();
     $('search').value = filter = '';
     document.querySelector('[data-scope="' + value.dashboardScope + '"]').click();
     if (popup) document.body.classList.remove('detail-open');
@@ -379,13 +378,14 @@ $('pin').addEventListener('click', () => api.pin().catch(errorMessage));
 $('stop').addEventListener('click', async () => { try { await api.cancel(selected); await loadDetail(); } catch (e) { errorMessage(e); } });
 $('jump-latest').addEventListener('click', () => { nextScroll = 'end'; eventLimit = 80; void loadDetail(); });
 $('load-more').addEventListener('click', () => { nextScroll = 'start'; eventLimit = Math.min(500, eventLimit + 80); void loadDetail(); });
-$('preferences-toggle').addEventListener('click', () => { $('preferences').hidden = !$('preferences').hidden; $('preferences-toggle').setAttribute('aria-expanded', String(!$('preferences').hidden)); });
+for (const [id,name] of [['notifications','bell'],['shortcut','keyboard'],['presentation','privacy']])
+  $(id).closest('label').prepend(icon(name));
 for (const name of ['notifications', 'shortcut', 'presentation']) $(name).addEventListener('change', () => api.preferences({ [name]: $(name).checked }).catch(errorMessage));
 document.addEventListener('keydown', event => {
-  if ($('sheet').open) return;
+  if ($('sheet').open || document.querySelector(':popover-open')) return;
   if (!popup && (event.metaKey || event.ctrlKey) && event.key.toLowerCase()==='n') { event.preventDefault(); navigate('new-task'); return; }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') { event.preventDefault(); $('search').focus(); return; }
-  if (event.key === 'Escape') { if (!$('preferences').hidden) { $('preferences').hidden = true; $('preferences-toggle').setAttribute('aria-expanded', 'false'); $('preferences-toggle').focus(); return; } if (document.body.classList.contains('detail-open')) document.body.classList.remove('detail-open'); else api.hide(); }
+  if (event.key === 'Escape') { if (document.body.classList.contains('detail-open')) document.body.classList.remove('detail-open'); else api.hide(); }
 });
 api.subscribe(receive);
 api.overview().then(receive).catch(errorMessage);

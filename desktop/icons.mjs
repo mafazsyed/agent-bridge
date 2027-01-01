@@ -1,5 +1,14 @@
 // Small, consistent UI symbols. Text labels remain on the buttons for assistive technology.
 const paths = {
+  down: ['m4 6 4 4 4-4'],
+  check: ['m2 8 4 4 8-8'],
+  refresh: ['M14 6a6 6 0 1 0-.6 5','M14 2v4h-4'],
+  effort: ['M2 12V9m4 3V7m4 5V5m4 7V3'],
+  fork: ['M4 4v8m0-2c0-4 8-1 8-6','M6 3a2 2 0 1 1-4 0 2 2 0 1 1 4 0M14 3a2 2 0 1 1-4 0 2 2 0 1 1 4 0M6 13a2 2 0 1 1-4 0 2 2 0 1 1 4 0'],
+  review: ['M1 8q7-11 14 0Q8 19 1 8Z','M10 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0'],
+  bell: ['M2 11h12l-1.5-2V6a4.5 4.5 0 0 0-9 0v3zM6.5 14q1.5 1 3 0'],
+  keyboard: ['M1 3h14v10H1zM4 6h.2M8 6h.2M12 6h.2M5 10h6'],
+  privacy: ['M8 1l6 2v4q0 5-6 8-6-3-6-8V3z','m5.5 7.5 2 2 3-3'],
   plus: ['M3 8h10M8 3v10'],
   chat: ['M2 3h12v8H7l-4 3v-3H2z','M5 6h6M5 8.5h3'],
   debate: ['M1 2h9v6H6l-3 2V8H1z','M12 6h3v6h-2v2l-3-2H7v-1'],

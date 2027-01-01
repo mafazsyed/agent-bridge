@@ -1,5 +1,20 @@
-<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
-  <rect width="64" height="64" rx="16" fill="#12766B"/>
-  <path d="M12 43v-22m40 22v-22M12 42c9 0 10-20 20-20s11 20 20 20" stroke="#fff" stroke-width="5" fill="none" stroke-linecap="round"/>
-  <path d="M12 22c9 0 10 20 20 20s11-20 20-20" stroke="#86E5C2" stroke-width="5" fill="none" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="tile" x2=".75" y2="1">
+      <stop stop-color="#264e53"/>
+      <stop offset=".55" stop-color="#112e36"/>
+      <stop offset="1" stop-color="#0a1925"/>
+    </linearGradient>
+    <linearGradient id="span" x2="1" y2=".5">
+      <stop stop-color="#f5fffc"/>
+      <stop offset=".55" stop-color="#c5fff0"/>
+      <stop offset="1" stop-color="#69e8c2"/>
+    </linearGradient>
+  </defs>
+  <rect x=".5" y=".5" width="63" height="63" rx="15" fill="url(#tile)" stroke="#80b8ac" stroke-opacity=".4"/>
+  <g fill="none" stroke-linecap="round">
+    <path stroke="#54d6bb" stroke-width="3.6" d="M25 22v17m14-17v17"/>
+    <path stroke="#69e8c2" stroke-width="5.6" d="M9 39h46"/>
+    <path stroke="url(#span)" stroke-width="6.2" d="M12 48 24 21C27.4 13.5 36.6 13.5 40 21L52 48"/>
+  </g>
 </svg>

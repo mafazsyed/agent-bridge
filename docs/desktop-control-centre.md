@@ -38,8 +38,9 @@ If you see **Shared history is read-only**, an older version created your histor
 
 ## Everyday use
 
-- **New task** starts in Review. Choose an agent, a project and instructions. Expand **Model & reasoning effort** to query that provider, pick a model and choose one of its supported effort levels. Leave it closed to use the bridge defaults. **Edit in worktree** starts from Git HEAD in a separate checkout. It leaves uncommitted changes behind. Review and integrate the diff yourself.
+- **New task** starts in Review. Choose an agent, a project and instructions. Use the model menu in the composer to search or refresh the provider’s catalogue. The adjacent effort menu shows the supported reasoning levels. Leave both unchanged to use the defaults. **Edit in worktree** starts from Git HEAD in a separate checkout. It leaves uncommitted changes behind. Review and integrate the diff yourself.
 - **Active** and **Attention** filter recent tasks. Select one for its prompt, activity, result, available token counts and previous turns. **Guide** appears while the worker accepts instructions. Review the project, access and exact request before approving anything. Commands and integrations can affect resources outside the project. **Stop** requests cancellation and leaves completed work intact.
+- Replies display Markdown tables, lists, headings and code locally. Links and embedded HTML stay inert.
 - **Send** continues a saved conversation. **Fork** starts an independent branch of the conversation where supported. A conversation with custom permissions, extra folders or host access may need its original host. A task with an uncertain outcome needs inspection before retrying.
 - **Native chats** searches saved titles or an exact project directory in one provider at a time. Reasoning effort appears when the provider reports it. Review the transcript, then choose **Resume** to add to that chat or **Fork** to leave it unchanged. New links use review access. Already linked conversations retain their mode. Gemini has no native fork.
 - **Debates** shows up to 30 recent debates. Choose two or three reviewers and their individual settings. One round collects independent answers, two add critique, three add rebuttal. The selected final reviewer gives a fresh recommendation using its chosen settings. Two reviewers and two rounds use five runs. Reviewers can read the project and their responses are sent to the participating providers. Open a reviewer’s run to answer a request or guide it. **View debate** returns to the rounds. The decision can be copied. For a shortened answer, open its run to read more.
@@ -66,12 +67,13 @@ npm run check
 npm --prefix desktop test
 npm --prefix desktop run smoke
 npm --prefix desktop run controls
+npm --prefix desktop run polish
 npm --prefix desktop run dashboard
 npm --prefix desktop run package
 ```
 
-The smoke checks use temporary histories. The controls check uses a POSIX shell wrapper and synthetic CLI responses. Set `AGENT_BRIDGE_TEST_ELECTRON` to the absolute path of the packaged executable to run the controls and dashboard checks against the bundle. Screenshots go to `output/playwright/` or `AGENT_BRIDGE_SCREENSHOT_DIR`.
+The smoke checks use temporary histories. The controls check uses a POSIX shell wrapper and synthetic CLI responses. Set `AGENT_BRIDGE_TEST_ELECTRON` to the absolute path of the packaged executable to run the smoke, polish, controls and dashboard checks against the bundle. Screenshots go to `output/playwright/` or `AGENT_BRIDGE_SCREENSHOT_DIR`.
 
-Packaging builds for the current host and architecture under `release/`. The Apple silicon build is signed ad hoc for local use. Public macOS distribution needs a Developer ID signature and notarization. Windows and Linux packaging are unverified.
+Packaging builds for the current host and architecture under `release/`. The Apple silicon build is signed ad hoc for local use. Public macOS distribution needs a Developer ID signature and notarization. Test desktop integration on the target platform before distributing a build.
 
 The renderer uses a sandboxed preload with an explicit IPC interface. It renders transcript text locally. The main process uses a separate helper for bridge operations. Provider logos come from [Lobe Icons](https://github.com/lobehub/lobe-icons) version 1.107.0 under the [MIT license](../desktop/assets/LICENSE-lobe-icons).

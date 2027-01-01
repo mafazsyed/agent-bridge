@@ -2,10 +2,11 @@ import { app, BrowserWindow, Menu, Tray, globalShortcut, shell, nativeImage, ipc
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve, dirname, delimiter } from 'node:path';
-import { readFileSync, writeFileSync, mkdirSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { execFile, spawn } from 'node:child_process';
-import { LedgerReader, LedgerReadError, LEDGER_SCHEMA_VERSION } from '../dist/viewer-reader.js';
+import { spawn } from 'node:child_process';
+import { actions, openHistory, operations } from './backend.mjs';
+import { LedgerReadError } from '../dist/viewer-reader.js';
 import { ACTIVE, dashboardItems, hostTarget, pinSupported, popupBounds, pollDelay, restoreBounds, isStale, shouldOpenPopup, TransitionTracker } from './window-policy.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -24,7 +25,9 @@ app.disableHardwareAcceleration();
 app.setAppUserModelId('com.agentbridge.viewer');
 const locked = app.requestSingleInstanceLock();
 if (!locked) app.quit();
-let tray, popup, viewer, reader, timer, overview = { runs: [], conversations: [] }, lastVersion, fileIdentity;
+let tray, popup, viewer, timer, overview = { runs: [], conversations: [] };
+const history = openHistory(stateDir);
+const {cancelViaCli, control} = operations(root, node, helperEnv);
 let error = null, quitting = false, polling = false, notifications = false, presentation = false, pinned = false;
 let savedBounds, saveTimer, selectedRunId, lastPopupBlur = 0, healthKey = '';
 const dialogs = new Set(), liveNotices = new Set(), trayImages = new Map();
@@ -52,25 +55,14 @@ function broadcast() {
   for (const window of trustedWindows) if (!window.isDestroyed()) window.webContents.send('viewer:update', state());
 }
 function imageForTray(attention = false) {
-  // A small vector-style bridge mark, rasterized without external resources.
-  const scale = 2, size = (process.platform === 'darwin' ? 22 : 32) * scale;
-  const cacheKey = `${attention}:${nativeTheme.shouldUseDarkColors}`;
-  if (trayImages.has(cacheKey)) return trayImages.get(cacheKey);
-  const pixels = Buffer.alloc(size * size * 4);
-  const color = process.platform === 'darwin' ? 0 : nativeTheme.shouldUseDarkColors ? 235 : 65;
-  const set = (x, y, rgb = [color, color, color]) => {
-    if (x < 0 || y < 0 || x >= size || y >= size) return;
-    const at = (y * size + x) * 4;
-    pixels[at] = rgb[2]; pixels[at + 1] = rgb[1]; pixels[at + 2] = rgb[0]; pixels[at + 3] = 255;
-  };
-  const a = Math.round(size * .22), b = Math.round(size * .76), mid = Math.round(size * .5);
-  for (let y = a; y < b; y++) for (let x = 0; x < 2 * scale; x++) { set(a + x, y); set(b - x, y); }
-  for (let x = a; x <= b; x++) { for (let y = 0; y < 2 * scale; y++) set(x, mid + y); }
-  if (attention) for (let y = scale; y < 5 * scale; y++) for (let x = size - 6 * scale; x < size - 2 * scale; x++) set(x, y, [218, 139, 41]);
-  const icon = nativeImage.createFromBitmap(pixels, { width: size, height: size, scaleFactor: scale });
-  if (process.platform === 'darwin') icon.setTemplateImage(true);
-  trayImages.set(cacheKey, icon);
-  return icon;
+  const variant = process.platform === 'darwin' ? 'Template' : nativeTheme.shouldUseDarkColors ? 'Light' : 'Dark';
+  const name = 'bridge' + (attention ? 'Alert' : '') + variant + '.png';
+  if (!trayImages.has(name)) {
+    const image = nativeImage.createFromPath(join(root, 'assets', name));
+    if (process.platform === 'darwin') image.setTemplateImage(true);
+    trayImages.set(name, image);
+  }
+  return trayImages.get(name);
 }
 function refreshTray() {
   if (!tray) return;
@@ -91,22 +83,13 @@ function notify(run) {
   notice.on('failed', () => { liveNotices.delete(notice); console.warn('Desktop notification could not be delivered.'); });
   notice.show();
 }
-function dropReader() { try { reader?.close(); } catch {} reader = undefined; lastVersion = undefined; fileIdentity = undefined; }
 async function poll() {
   if (polling || quitting) return;
   polling = true;
   try {
-    const file = statSync(join(stateDir, 'bridge.sqlite'));
-    const identity = `${file.dev}:${file.ino}:${file.birthtimeMs}`;
-    if (fileIdentity && identity !== fileIdentity) dropReader();
-    if (!reader) { reader = new LedgerReader(stateDir); fileIdentity = identity; }
-    const version = reader.dataVersion();
-    if (version !== lastVersion || error) {
-      const data = reader.overview(100, false);
-      overview = { ...data, legacy:reader.schemaVersion() < LEDGER_SCHEMA_VERSION,
-        activity:reader.activity(data.runs.filter(r=>r.status==='running').map(r=>r.id)),
-        debates:reader.debateGroups(), debateRuns:reader.debateRuns(data.runs.map(r => r.id)) };
-      lastVersion = version;
+    const data = history.read();
+    if (data) {
+      overview = data;
       error = null;
       tracker.update(dashboardItems(overview.runs,overview.debates,overview.debateRuns)).forEach(notify);
       refreshTray(); broadcast();
@@ -118,7 +101,7 @@ async function poll() {
       ? 'Start a task or open a native chat to begin.'
       : cause instanceof LedgerReadError ? cause.message : 'Saved activity is temporarily unavailable. Check the state directory and try again.';
     if (message !== error) { overview = { runs: [], conversations: [] }; error = message; refreshTray(); broadcast(); }
-    dropReader();
+    history.close();
   } finally {
     polling = false;
     clearTimeout(timer);
@@ -258,35 +241,6 @@ function ipc(channel, handler) {
   });
 }
 function validRun(id) { if (typeof id !== 'string' || !uuid.test(id)) throw new Error('Invalid task'); return id; }
-function cancelViaCli(id) {
-  return new Promise((resolveResult, reject) => {
-    execFile(node, [join(root, '../dist/cli.js'), 'cancel', id, '--compact'], {
-      env: helperEnv(),
-      timeout: 15000, maxBuffer: 256_000, windowsHide: true,
-    }, (error, stdout) => {
-      if (error) { reject(new Error('Could not request Stop. Use the host agent and check the task status.')); return; }
-      try { resolveResult(JSON.parse(stdout)); }
-      catch { reject(new Error('Stop returned an unreadable response. Check the task in your host chat.')); }
-    });
-  });
-}
-function control(action, args) {
-  const payload = JSON.stringify({action, args});
-  if (payload.length > 500000) throw new Error('Request too long.');
-  return new Promise((resolve, reject) => {
-    const child = execFile(node, [join(root,'helper.mjs')], { env:helperEnv(), windowsHide:true,
-      timeout:65000, maxBuffer:8*1024*1024 }, (error, out) => {
-      if (error) return reject(new Error('AgentBridge did not confirm the operation. Check activity before retrying.'));
-      try {
-        const response = JSON.parse(out);
-        if (response.error) reject(new Error(response.error));
-        else resolve(response.data);
-      } catch { reject(new Error('Could not read the response. Check activity before retrying.')); }
-    });
-    child.stdin.on('error', () => {}); // execFile reports early exits.
-    child.stdin.end(payload);
-  });
-}
 if (locked) {
   let pendingLaunch;
   app.on('second-instance', (_event, argv) => {
@@ -298,7 +252,7 @@ if (locked) {
   app.on('before-quit', () => { quitting = true; if (shortcut) globalShortcut.unregister(accelerator); clearTimeout(timer); clearTimeout(saveTimer);
     if (viewer && !viewer.isDestroyed()) { savedBounds = viewer.getNormalBounds(); savePreferences(); }
     for (const timeout of retirementTimers.values()) clearTimeout(timeout);
-    dropReader(); });
+    history.close(); });
   app.whenReady().then(async () => {
     let prefs = {};
     try { prefs = JSON.parse(readFileSync(profilesFile(), 'utf8')) ?? {}; } catch {}
@@ -325,7 +279,7 @@ if (locked) {
     });
     ipc('viewer:action', async (window, action, args) => {
       if (presentation) throw new Error('Turn off screen sharing mode to use controls.');
-      if (!['models','search','read','native','start','follow','fork','steer','answer','pending','debate','debates','showDebate','stopDebate','upgrade'].includes(action))
+      if (!actions.has(action))
         throw new Error('Unknown action');
       if (action === 'upgrade' || action === 'stopDebate') {
         const upgrade = action === 'upgrade';
@@ -337,20 +291,20 @@ if (locked) {
         if (choice.response !== 1) return null;
       }
       const data = await control(action, args);
-      if (action === 'upgrade') dropReader();
+      if (action === 'upgrade') history.close();
       if (!['models','search','read','debates','showDebate','pending'].includes(action)) refreshSoon();
       return data;
     });
     ipc('viewer:detail', (_w, id, count = 80) => {
       validRun(id);
       if (!Number.isSafeInteger(count) || count < 1 || count > 500) throw new Error('Invalid page size');
-      if (!reader) throw new Error(error ?? 'Waiting for Agent Bridge');
+      if (!history.reader) throw new Error(error ?? 'Waiting for Agent Bridge');
       selectedRunId = id;
-      return { ...reader.detail(id, 0, count, true, false), controls: reader.controls(id), completion: reader.completion(id) };
+      return { ...history.reader.detail(id, 0, count, true, false), controls: history.reader.controls(id), completion: history.reader.completion(id) };
     });
     ipc('viewer:host', async (_w, id) => {
-      if (presentation || !reader) throw new Error('Host link unavailable');
-      const target = hostTarget(reader.detail(validRun(id), 0, 1, false, false).conversation.origin);
+      if (presentation || !history.reader) throw new Error('Host link unavailable');
+      const target = hostTarget(history.reader.detail(validRun(id), 0, 1, false, false).conversation.origin);
       if (!target) throw new Error('No supported host link for this task.');
       if (target.url) {
         try { await shell.openExternal(target.url); return 'Opened'; }
@@ -378,8 +332,8 @@ if (locked) {
     ipc('viewer:cancel', async (window, id) => {
       validRun(id);
       if (presentation || overview.legacy) throw new Error('Controls unavailable in read-only mode.');
-      if (!reader) throw new Error('Saved activity is unavailable. Check this task in your host chat.');
-      const current = reader.detail(id, 0, 1, false, false).run;
+      if (!history.reader) throw new Error('Saved activity is unavailable. Check this task in your host chat.');
+      const current = history.reader.detail(id, 0, 1, false, false).run;
       if (!current || !ACTIVE.has(current.status)) return { alreadyFinished: true };
       if (dialogs.has(window)) return { busy: true };
       dialogs.add(window);

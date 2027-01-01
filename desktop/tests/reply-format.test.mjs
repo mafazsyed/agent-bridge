@@ -1,28 +1,49 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import { replyBlocks, inlineParts } from '../reply-format.mjs';
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { formatReply } from '../reply-format.mjs'
 
-test('plain replies, lists, headings and code retain their text without treating HTML as markup', () => {
-  const text = '# Findings\n\n**Ready** in `main.ts`.\n\n- First\n- Second\n\n3. Third\n4. Fourth\n\n```js\n<img onerror="bad()">\n```';
-  const blocks = replyBlocks(text);
-  assert.deepEqual(blocks.map(x => x.type), ['heading', 'p', 'ul', 'ol', 'pre']);
-  assert.deepEqual(blocks[2].items, ['First', 'Second']);
-  assert.equal(blocks[3].start, 3);
-  assert.equal(blocks[4].text, '<img onerror="bad()">');
-  assert.deepEqual(inlineParts(blocks[1].text), [{ type: 'strong', text: 'Ready' }, { text: ' in ' }, { type: 'code', text: 'main.ts' }, { text: '.' }]);
-});
-test('unterminated fences preserve content, and mismatched markers do not end them', () => {
-  assert.deepEqual(replyBlocks('````\ncode\n```\n~~~\nend'), [{ type: 'pre', text: 'code\n```\n~~~\nend' }]);
-  assert.deepEqual(replyBlocks('~~~\ncode\n~~~\nplain'), [{ type: 'pre', text: 'code' }, { type: 'p', text: 'plain' }]);
-});
-test('images, links, HTML and malformed emphasis remain inert text', () => {
-  const text = '<script>bad()</script> ![x](https://x) [x](javascript:bad()) **open';
-  assert.deepEqual(inlineParts(text), [{ text }]);
-  assert.deepEqual(replyBlocks(text), [{ type: 'p', text }]);
-});
+// Minimal DOM surface to verify the nodes, text and attributes the renderer emits.
+function format(text) {
+  const doc = {createElement(tag) {
+    return {
+      tag, ownerDocument:doc, children:[], classList:{add(){}},
+      append(child) { this.children.push(child) },
+      replaceChildren() { this.children = [] },
+      set textContent(s) { this.children = [s] },
+      get textContent() { return this.children.map(c=>c.textContent ?? c).join('') },
+      get tags() { return this.children.flatMap(c=>c.tag ? [c.tag,...c.tags] : []) }
+    }
+  }}
+  const root = doc.createElement('div')
+  formatReply(root,text)
+  return root
+}
 
-test('CRLF, inline triple backticks and path globs are not mistaken for blocks or emphasis', () => {
-  assert.deepEqual(replyBlocks('```js\r\nconst x = 1;\r\n```\r\n\r\n- One\r\n- Two'), [{ type: 'pre', text: 'const x = 1;' }, { type: 'ul', start: undefined, items: ['One', 'Two'] }]);
-  assert.deepEqual(replyBlocks('```x``` text\nThe next line'), [{ type: 'p', text: '```x``` text\nThe next line' }]);
-  assert.deepEqual(inlineParts('a/**/b c/**/d'), [{ text: 'a/**/b c/**/d' }]);
-});
+test('lists, headings and code preserve text and ordered starts', () => {
+  const root = format('# Findings\n\n**Ready** in `main.ts`.\n\n- First\n- Second\n\n3. Third\n4. Fourth\n\n```js\n<img onerror="bad()">\n```')
+  assert.deepEqual(root.tags,['h3','p','strong','code','ul','li','li','ol','li','li','pre','code'])
+  assert.equal(root.children[3].start,3)
+  assert.equal(root.children[4].textContent,'<img onerror="bad()">')
+})
+test('unclosed fences, CRLF, inline backticks and globs', () => {
+  assert.equal(format('````\ncode\n```\n~~~\nend').textContent,'code\n```\n~~~\nend')
+  assert.deepEqual(format('~~~\r\ncode\r\n~~~\r\nplain').tags,['pre','code','p'])
+  assert.deepEqual(format('```x``` text\nThe next line').tags,['p','code'])
+  assert.equal(format('a/**/b c/**/d').textContent,'a/**/b c/**/d')
+})
+test('images, links, HTML and malformed emphasis stay inert', () => {
+  const text = '<script>bad()</script> ![x](https://x) [x](javascript:bad()) **open'
+  assert.equal(format(text).textContent,text)
+  assert.deepEqual(format('See ![x](https://x) [x](javascript:bad()) <img src=x>').tags,['p'])
+})
+test('tables preserve inline formatting, escaped pipes and column alignment', () => {
+  const root = format('| ID | Opening title | Transition |\n|---|:---:|---:|\n| **S05** | The tunnel | *Cut* \\| `frame` |\n\nScreen first')
+  assert.deepEqual(root.tags,['div','table','thead','tr','th','th','th','tbody','tr','td','strong','td','td','em','code','p'])
+  const [head,body] = root.children[0].children[0].children
+  assert.equal(head.children[0].children[0].scope,'col')
+  assert.equal(body.children[0].children[2].textContent,'Cut | frame')
+  assert.equal(body.children[0].children[2].className,'align-right')
+})
+test('quotes and nested task lists', () => {
+  assert.deepEqual(format('> A **quote**\n\n- [x] done\n  - nested').tags,['blockquote','p','strong','ul','li','ul','li'])
+})
