@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -24,9 +25,19 @@ export function controlFixture() {
     parentUuid = uuid
     return JSON.stringify(line)
   }).join('\n')+'\n')
-  const codex = join(tmp,'fake-codex')
+  const codex = join(tmp,process.platform==='win32'?'fake-codex.exe':'fake-codex')
   const fixtures = resolve(here,'../tests/fixtures')
-  writeFileSync(codex,'#!/bin/sh\nexec "' + process.execPath + '" "' + join(fixtures,'codex-app-server.mjs') + '" debate "' + join(tmp,'requests') + '"\n',{mode:0o700})
+  if (process.platform==='win32') {
+    // The Windows runtime requires a native executable, not a shell shim.
+    const src = join(tmp,'fake.rs')
+    writeFileSync(src,`fn main() {
+      let status = std::process::Command::new(r#"${process.execPath}"#)
+        .args([r#"${join(fixtures,'codex-app-server.mjs')}"#, "debate", r#"${join(tmp,'requests')}"#])
+        .status().unwrap();
+      std::process::exit(status.code().unwrap_or(1));
+    }`)
+    execFileSync('rustc',[src,'-o',codex])
+  } else writeFileSync(codex,'#!/bin/sh\nexec "' + process.execPath + '" "' + join(fixtures,'codex-app-server.mjs') + '" debate "' + join(tmp,'requests') + '"\n',{mode:0o700})
   // A successful fork must preserve the source transcript and append a turn.
   const claude = join(tmp,'fake-claude.mjs')
   writeFileSync(claude,`

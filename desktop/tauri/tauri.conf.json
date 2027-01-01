@@ -1,0 +1,14 @@
+{
+  "productName": "AgentBridge Tauri",
+  "version": "0.1.0",
+  "identifier": "com.agentbridge.prototype",
+  "build": { "frontendDist": "web" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": { "capabilities": [
+      { "identifier": "dashboard", "windows": ["viewer","popup"], "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-start-dragging"] }
+    ] }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.png"] }
+}

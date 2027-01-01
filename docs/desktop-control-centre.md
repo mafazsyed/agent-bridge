@@ -49,6 +49,10 @@ Use **Time limit** to override a task's 30-minute default. Codex persistent effo
 
 Closing the window leaves the tray available. Quitting the app leaves workers running. Use the pin for an always-on-top window where supported. The menu offers notifications and a screen-sharing mode that hides content and disables controls. Screen-sharing mode only affects AgentBridge windows.
 
+## Experimental Tauri preview
+
+This branch also includes a [Tauri prototype](../desktop/tauri/README.md). Electron remains the default. The preview uses the same dashboard and shared history, with separate preferences. Windows validation is incomplete.
+
 ## Build and verify
 
 Use Node 24 or newer and npm. From the repository root run
@@ -72,7 +76,7 @@ npm --prefix desktop run dashboard
 npm --prefix desktop run package
 ```
 
-The smoke checks use temporary histories. The controls check uses a POSIX shell wrapper and synthetic CLI responses. Set `AGENT_BRIDGE_TEST_ELECTRON` to the absolute path of the packaged executable to run the smoke, polish, controls and dashboard checks against the bundle. Screenshots go to `output/playwright/` or `AGENT_BRIDGE_SCREENSHOT_DIR`.
+The smoke checks use temporary histories. The controls check uses synthetic CLI responses and a temporary executable. On Windows, this check requires `rustc` and the MSVC build tools. Set `AGENT_BRIDGE_TEST_ELECTRON` to the absolute path of the packaged executable to run the smoke, polish, controls and dashboard checks against the bundle. Screenshots go to `output/playwright/` or `AGENT_BRIDGE_SCREENSHOT_DIR`.
 
 Packaging builds for the current host and architecture under `release/`. The Apple silicon build is signed ad hoc for local use. Public macOS distribution needs a Developer ID signature and notarization. Test desktop integration on the target platform before distributing a build.
 

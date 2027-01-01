@@ -10,6 +10,7 @@
     "dashboard": "node dashboard-smoke.mjs",
     "test": "node --test tests/*.test.mjs",
     "smoke": "node smoke.mjs",
+    "tauri": "node tauri/package.mjs",
     "package": "node package-app.mjs",
     "polish": "node polish-smoke.mjs",
     "controls": "node controls-smoke.mjs"
